@@ -55,10 +55,17 @@ export function availableSlots(days = 5, max = 12, from = Date.now()): { slots: 
 }
 
 /** valida o horário pedido e escolhe o vendedor livre com menos reuniões no dia */
-export function pickSeller(startTs: number): { ok: true; seller: Collaborator; endTs: number } | { ok: false; reason: string } {
+export function pickSeller(startTs: number, prefer?: string): { ok: true; seller: Collaborator; endTs: number } | { ok: false; reason: string } {
   const op = operationSettings()
-  const team = sellers()
+  let team = sellers()
   if (!team.length) return { ok: false, reason: 'Nenhum vendedor cadastrado para receber reuniões.' }
+  // o agente pode pedir um advogado específico da lista (pelo nome)
+  if (prefer?.trim()) {
+    const f = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+    const hit = team.filter((s) => f(s.name).includes(f(prefer.trim())))
+    if (!hit.length) return { ok: false, reason: `Não há “${prefer}” na lista. Chame listar_advogados e escolha um nome de lá.` }
+    team = hit
+  }
   if (startTs < Date.now() + 30 * 60_000) return { ok: false, reason: 'Esse horário já passou ou está muito próximo.' }
   const p = brParts(startTs)
   if (!op.meetingHours.days.includes(p.dow) || p.hm < op.meetingHours.start || p.hm >= op.meetingHours.end) return { ok: false, reason: `Fora do horário de atendimento (${op.meetingHours.start}–${op.meetingHours.end}, dias úteis).` }

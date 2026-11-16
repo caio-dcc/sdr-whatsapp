@@ -1,4 +1,5 @@
-import { complete, hasLlm } from '../agent/llm'
+import { z } from 'zod'
+import { complete, completeStructured, hasLlm } from '../agent/llm'
 import { fold } from '../util'
 
 /*
@@ -38,24 +39,36 @@ export function ruleReply(text: string, stage: 'confirming' | 'engaged' | 'closi
   return null
 }
 
-/** regras primeiro; se indeciso e houver IA, pergunta ao modelo (barato, temperatura 0) */
+const REPLY_SCHEMA = z.object({ resposta: z.enum(['sim', 'errado', 'negativo', 'neutro']) })
+const REPLY_SYSTEM =
+  'Você classifica a resposta de um cliente a uma mensagem de WhatsApp de prospecção. Escolha: "sim" (confirmou/concordou), "errado" (diz que não é a pessoa ou o número está errado), "negativo" (recusa, desinteresse, pede para parar ou é uma resposta claramente negativa) ou "neutro" (qualquer outra coisa: dúvida, pergunta, conversa normal, resposta ambígua). Na dúvida entre negativo e neutro, escolha neutro.'
+const FROM_WORD: Record<string, Reply> = { sim: 'yes', errado: 'wrong', negativo: 'stop', neutro: 'neutral' }
+
+async function askModel(text: string, lastAgentText: string): Promise<Reply | null> {
+  const user = `Última mensagem nossa: ${lastAgentText || '(nenhuma)'}\nResposta do cliente: ${text}`
+  // 1º: saída estruturada (LangChain + zod); 2º: uma palavra em texto
+  const st = await completeStructured(REPLY_SCHEMA, REPLY_SYSTEM, user, { maxTokens: 40 })
+  if (st) return FROM_WORD[st.resposta]
+  const out = (await complete(REPLY_SYSTEM + ' Responda com UMA palavra.', user, { maxTokens: 8 })).toLowerCase()
+  if (out.startsWith('sim')) return 'yes'
+  if (out.startsWith('err')) return 'wrong'
+  if (out.startsWith('neg')) return 'stop'
+  if (out.startsWith('neu')) return 'neutral'
+  return null
+}
+
+/**
+ * Regras primeiro (baratas e instantâneas). A recusa/“número errado” ENCERRA a conversa sem volta, então quando a regra
+ * dispara numa mensagem longa (ex.: “não quero perder esse dinheiro, me explica”) a IA confirma antes de encerrar.
+ */
 export async function classifyReply(text: string, stage: 'confirming' | 'engaged' | 'closing', lastAgentText = ''): Promise<Reply> {
   const byRule = ruleReply(text, stage)
-  if (byRule) return byRule
-  if (!hasLlm() || !/\b(n[aã]o|nunca|nem|jamais)\b/i.test(text) && stage !== 'confirming') return 'neutral'
+  const words = text.trim().split(/\s+/).length
+  if (byRule && !((byRule === 'stop' || byRule === 'wrong') && words > 6 && hasLlm())) return byRule
+  if (!hasLlm() || (!byRule && !/\b(n[aã]o|nunca|nem|jamais)\b/i.test(text) && stage !== 'confirming')) return byRule ?? 'neutral'
   try {
-    const out = (
-      await complete(
-        'Você classifica a resposta de um cliente a uma mensagem de WhatsApp de prospecção. Responda com UMA palavra: "sim" (confirmou/concordou), "errado" (diz que não é a pessoa ou o número está errado), "negativo" (recusa, desinteresse, pede para parar ou é uma resposta claramente negativa) ou "neutro" (qualquer outra coisa: dúvida, pergunta, conversa normal). Na dúvida entre negativo e neutro, escolha neutro.',
-        `Última mensagem nossa: ${lastAgentText || '(nenhuma)'}\nResposta do cliente: ${text}`,
-        { maxTokens: 8 },
-      )
-    ).toLowerCase()
-    if (out.startsWith('sim')) return 'yes'
-    if (out.startsWith('err')) return 'wrong'
-    if (out.startsWith('neg')) return 'stop'
+    return (await askModel(text, lastAgentText)) ?? byRule ?? 'neutral'
   } catch {
-    /* sem IA: segue como neutro */
+    return byRule ?? 'neutral' // sem IA: segue pela regra
   }
-  return 'neutral'
 }

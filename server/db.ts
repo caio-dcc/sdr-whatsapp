@@ -171,6 +171,11 @@ for (const sql of [
   // agente responde por áudio (voz sintetizada) em vez de texto
   'ALTER TABLE agents ADD COLUMN tts INTEGER NOT NULL DEFAULT 0',
   "ALTER TABLE agents ADD COLUMN tts_voice TEXT NOT NULL DEFAULT 'nova'",
+  "ALTER TABLE agents ADD COLUMN msg_confirm TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE agents ADD COLUMN msg_reask TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE agents ADD COLUMN msg_nudge TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE agents ADD COLUMN msg_after TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE agents ADD COLUMN msg_reask_off INTEGER NOT NULL DEFAULT 0',
 ]) {
   try {
     db.exec(sql)

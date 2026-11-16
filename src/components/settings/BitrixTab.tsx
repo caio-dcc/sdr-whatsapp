@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { ActionIcon, Alert, Badge, Button, Card, CopyButton, Group, MultiSelect, NumberInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
-import { IconAdjustments, IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconAdjustments, IconAlertTriangle, IconCircleCheck, IconCircleX, IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { BitrixDestination, BitrixPipeline, BitrixSettings, BitrixUser, LeadHook } from '@shared/types'
+import type { BitrixDestination, BitrixPipeline, BitrixSettings, BitrixUser, HookTestResult, LeadHook, ReadinessCheck } from '@shared/types'
 import { api } from '@/lib/api'
 import { Loading } from '@/components/Loading'
 import { phoneFmt } from '@/lib/format'
@@ -79,6 +79,89 @@ function NumbersPicker({ value, onChange }: { value: string[]; onChange: (v: str
   )
 }
 
+/** o que falta para a prospecção AUTOMÁTICA funcionar quando o card cai na etapa do Bitrix */
+function ReadinessPanel() {
+  const q = useQuery({ queryKey: ['readiness'], queryFn: () => api<ReadinessCheck[]>('/readiness'), refetchInterval: 20_000, staleTime: 5000 })
+  const checks = q.data ?? []
+  const bad = checks.filter((c) => c.level === 'error').length
+  const warn = checks.filter((c) => c.level === 'warn').length
+  return (
+    <Section tour="bx-ready" title="Prontidão da prospecção automática" desc="O que precisa estar pronto para a IA prospectar sozinha quando um card cair na etapa do Bitrix. Atualiza a cada 20 s.">
+      {q.isLoading && <Loading size="sm" />}
+      {q.isError && <Alert color="red">{(q.error as Error).message}</Alert>}
+      {checks.length > 0 && (
+        <>
+          <Badge size="lg" color={bad ? 'red' : warn ? 'yellow' : 'brand'} variant="light">
+            {bad ? `${bad} item(ns) impedem a prospecção automática` : warn ? `Pronto, com ${warn} aviso(s)` : 'Tudo pronto'}
+          </Badge>
+          <Stack gap={8}>
+            {checks.map((c) => (
+              <Group key={c.id} gap={10} wrap="nowrap" align="flex-start">
+                {c.level === 'ok' ? <IconCircleCheck size={18} color="var(--mantine-color-teal-5)" style={{ flex: 'none', marginTop: 2 }} /> : c.level === 'warn' ? <IconAlertTriangle size={18} color="var(--mantine-color-yellow-5)" style={{ flex: 'none', marginTop: 2 }} /> : <IconCircleX size={18} color="var(--mantine-color-red-5)" style={{ flex: 'none', marginTop: 2 }} />}
+                <div className="min-w-0">
+                  <Text size="sm" fw={600}>
+                    {c.title}
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    {c.detail}
+                  </Text>
+                </div>
+              </Group>
+            ))}
+          </Stack>
+        </>
+      )}
+    </Section>
+  )
+}
+
+/** testa o webhook com um card real: mostra o telefone achado e o que aconteceria (nada é enviado) */
+function HookTester({ hookId }: { hookId: string }) {
+  const [entity, setEntity] = useState<'deal' | 'lead'>('deal')
+  const [id, setId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [r, setR] = useState<HookTestResult | null>(null)
+  const run = async () => {
+    setBusy(true)
+    setR(null)
+    try {
+      setR(await api<HookTestResult>(`/settings/hooks/${hookId}/test`, { body: { entity, id: id.trim() } }))
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Stack gap={6}>
+      <Text size="sm" fw={500}>
+        Testar com um card
+      </Text>
+      <Group gap={6} wrap="nowrap" align="flex-end">
+        <SegmentedControl size="xs" value={entity} onChange={(v) => setEntity(v as 'deal' | 'lead')} data={[{ value: 'deal', label: 'Negócio' }, { value: 'lead', label: 'Lead' }]} />
+        <TextInput flex={1} size="xs" placeholder="ID ou link do card" value={id} onChange={(e) => { const v = e.currentTarget.value; const m = /\/crm\/(deal|lead)\/details\/(\d+)/.exec(v); if (m) setEntity(m[1] as 'deal' | 'lead'); setId(m ? m[2] : v.replace(/\D/g, '')) }} />
+        <Button size="xs" variant="light" onClick={run} loading={busy} disabled={!id}>
+          Testar
+        </Button>
+      </Group>
+      {r && (
+        <Alert color={r.ok ? 'teal' : 'yellow'} p="xs">
+          <Text size="sm" fw={600}>
+            {r.verdict}
+          </Text>
+          {r.phone && (
+            <Text size="xs">
+              Telefone encontrado: +{r.phone}
+              {r.name ? ` · ${r.name}` : ''}
+              {r.fields && Object.keys(r.fields).length ? ` · ${Object.keys(r.fields).length} informação(ões) do card para a IA` : ''}
+            </Text>
+          )}
+        </Alert>
+      )}
+    </Stack>
+  )
+}
+
 type HookDraft = Omit<LeadHook, 'url'> & { url?: string }
 let draftSeq = 0
 const strip = (l: HookDraft[]) => JSON.stringify(l.map(({ url: _url, ...r }) => r))
@@ -102,12 +185,12 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
   )
   const flat = useMemo(() => stageOptions.flatMap((g) => g.items), [stageOptions])
   const patch = (id: string, p: Partial<HookDraft>) => setList((l) => l.map((h) => (h.id === id ? { ...h, ...p } : h)))
-  const add = () => setList((l) => [...l, { id: `new-${++draftSeq}`, name: `Webhook ${l.length + 1}`, enabled: true, prospectStageId: '', destination: null, instanceIds: [], cardFields: [] }])
+  const add = () => setList((l) => [...l, { id: `new-${++draftSeq}`, name: `Webhook ${l.length + 1}`, enabled: true, prospectStageId: '', destination: null, instanceIds: [], cardFields: [], playbook: null }])
 
   const persist = async (next: HookDraft[]) => {
     setSaving(true)
     try {
-      await api('/settings/hooks', { method: 'PUT', body: next.map((h) => ({ id: h.id.startsWith('new-') ? undefined : h.id, name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination, instanceIds: h.instanceIds, cardFields: h.cardFields })) })
+      await api('/settings/hooks', { method: 'PUT', body: next.map((h) => ({ id: h.id.startsWith('new-') ? undefined : h.id, name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination, instanceIds: h.instanceIds, cardFields: h.cardFields, playbook: h.playbook })) })
       await qc.invalidateQueries({ queryKey: qk.settings })
       await qc.invalidateQueries({ queryKey: ['agent-hooks'] })
       ok('Webhooks salvos.')
@@ -239,6 +322,7 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
               <div data-tour={first ? 'hook-agents' : undefined}>
                 <NumbersPicker value={h.instanceIds} onChange={(v) => patch(h.id, { instanceIds: v })} />
               </div>
+              {h.url ? <HookTester hookId={h.id} /> : null}
             </Stack>
           </Card>
         )
@@ -318,11 +402,11 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
     <Stack>
       <Section tour="bx-conn" title="Conexão com o Bitrix24 (webhook de entrada)" desc="Permite ao sistema ler leads/contatos, criar os cards qualificados, avisar vendedores e usar o calendário. Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada (permissões: CRM, Usuários, Calendário e Chat/IM).">
         <Group align="flex-end" wrap="nowrap">
-          <TextInput flex={1} label="URL do webhook" placeholder="https://empresa.bitrix24.com.br/rest/1/xxxxxxxxxxxxxxxx/" value={s.webhookUrl} onChange={(e) => set('webhookUrl', e.currentTarget.value)} />
+          <TextInput flex={1} label="URL do webhook" placeholder="https://empresa.bitrix24.com.br/rest/1/xxxxxxxxxxxxxxxx/" value={s.webhookUrl} onChange={(e) => set('webhookUrl', e.currentTarget.value)} error={s.webhookUrl.trim() && !configured ? (/\/crm\/(deal|lead)\//.test(s.webhookUrl) ? 'Este é o endereço de um card, não um webhook. Crie um em Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada.' : 'Formato esperado: https://empresa.bitrix24.com.br/rest/1/xxxxxxxx/') : undefined} />
           <Button variant="light" leftSection={<IconPlugConnected size={16} />} loading={testing} disabled={!configured} onClick={test}>
             Testar
           </Button>
-          <Button onClick={save} loading={saving}>
+          <Button onClick={save} loading={saving} disabled={!!s.webhookUrl.trim() && !configured}>
             Salvar conexão
           </Button>
         </Group>
@@ -332,6 +416,8 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
           </Badge>
         )}
       </Section>
+
+      <ReadinessPanel />
 
       <HooksSection initial={hooks} defaults={defaults} deals={deals.data} leads={leads.data} loading={loading} error={error} configured={saved} syncCalendar={s.syncCalendar} />
 

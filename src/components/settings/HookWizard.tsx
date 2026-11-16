@@ -1,16 +1,16 @@
 'use client'
 
 import { useMemo, useState, type ReactNode } from 'react'
-import { Alert, Badge, Button, Checkbox, Group, Modal, ScrollArea, Stack, Stepper, Switch, Text, TextInput, Timeline, UnstyledButton } from '@mantine/core'
+import { Alert, Badge, Button, Checkbox, Group, Modal, ScrollArea, Select, Stack, Stepper, Switch, Text, TextInput, Textarea, Timeline, UnstyledButton } from '@mantine/core'
 import { IconCalendarEvent, IconChartBar, IconCheck, IconMessages, IconRobot, IconSearch, IconTargetArrow, IconUserCheck } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
-import type { BitrixCardField, BitrixPipeline, CardField, LeadHook } from '@shared/types'
+import { MANUAL_KINDS, MANUAL_TONES, type BitrixCardField, type BitrixPipeline, type CardField, type HookPlaybook, type LeadHook, type ManualKind, type ManualTone } from '@shared/types'
 import { Loading } from '@/components/Loading'
 import { api } from '@/lib/api'
 import { useCollaborators } from '@/lib/queries'
 
 type Kind = 'deal' | 'lead'
-export type WizardResult = Pick<LeadHook, 'prospectStageId' | 'cardFields' | 'enabled' | 'instanceIds'>
+export type WizardResult = Pick<LeadHook, 'prospectStageId' | 'cardFields' | 'enabled' | 'instanceIds' | 'playbook'>
 
 const RECOMMENDED = ['TITLE', 'OPPORTUNITY', 'COMMENTS', 'COMPANY_TITLE', 'SOURCE_ID', 'contact:EMAIL']
 
@@ -64,7 +64,7 @@ export function HookWizard({
 }: {
   opened: boolean
   onClose: () => void
-  hook: Pick<LeadHook, 'name' | 'prospectStageId' | 'cardFields' | 'enabled' | 'instanceIds'>
+  hook: Pick<LeadHook, 'name' | 'prospectStageId' | 'cardFields' | 'enabled' | 'instanceIds' | 'playbook'>
   deals?: BitrixPipeline[]
   leads?: BitrixPipeline[]
   loading: boolean
@@ -89,6 +89,10 @@ export function HookWizard({
   const [fields, setFields] = useState<CardField[]>(hook.cardFields)
   const [enabled, setEnabled] = useState(hook.enabled)
   const [numbers, setNumbers] = useState<string[]>(hook.instanceIds)
+  const [goal, setGoal] = useState<ManualKind>(hook.playbook?.kind ?? 'sdr')
+  const [tone, setTone] = useState<ManualTone>(hook.playbook?.tone ?? 'conversacional')
+  const [instruction, setInstruction] = useState(hook.playbook?.instruction ?? MANUAL_KINDS[0].instruction)
+  const [opening, setOpening] = useState(hook.playbook?.opening ?? '')
   const [q, setQ] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -117,7 +121,8 @@ export function HookWizard({
     if (!funnel || !stage) return
     setSaving(true)
     try {
-      await onApply({ prospectStageId: `${funnel.kind}:${stage}`, cardFields: fields, enabled, instanceIds: numbers })
+      const playbook: HookPlaybook = { kind: goal, tone, instruction: instruction.trim(), ...(opening.trim() ? { opening: opening.trim() } : {}) }
+      await onApply({ prospectStageId: `${funnel.kind}:${stage}`, cardFields: fields, enabled, instanceIds: numbers, playbook })
       onClose()
     } finally {
       setSaving(false)
@@ -229,6 +234,31 @@ export function HookWizard({
                 </Text>
               </Timeline.Item>
             </Timeline>
+
+            <Stack gap="xs" className="rounded-md border border-[var(--mantine-color-dark-4)] p-3">
+              <Text size="sm" fw={600}>
+                Objetivo da IA nestes leads
+              </Text>
+              <Text size="xs" c="dimmed">
+                Vale para todo lead que cair nesta etapa, como na Prospecção manual: define a meta da conversa e as ferramentas que a IA usa (marcar reunião com advogado, gerar link de pagamento, criar card, avisar a equipe).
+              </Text>
+              <Group grow align="flex-start">
+                <Select
+                  label="Finalidade"
+                  data={MANUAL_KINDS.map((k) => ({ value: k.value, label: k.label }))}
+                  value={goal}
+                  onChange={(v) => {
+                    if (!v) return
+                    setGoal(v as ManualKind)
+                    setInstruction(MANUAL_KINDS.find((k) => k.value === v)!.instruction)
+                  }}
+                  allowDeselect={false}
+                />
+                <Select label="Tom" data={MANUAL_TONES.map((t) => ({ value: t.value, label: t.label }))} value={tone} onChange={(v) => v && setTone(v as ManualTone)} allowDeselect={false} />
+              </Group>
+              <Textarea label="Instrução" description="Ordem para a IA (ela nunca a repete ao cliente). Use {{campo}} para citar informações do card." autosize minRows={2} maxRows={6} value={instruction} onChange={(e) => setInstruction(e.currentTarget.value)} />
+              <Textarea label="Como abrir a conversa (opcional)" description="Orientação para a 1ª mensagem; a IA escreve o texto, com palavras diferentes a cada lead." autosize minRows={1} maxRows={4} value={opening} onChange={(e) => setOpening(e.currentTarget.value)} />
+            </Stack>
 
             {renderNumbers(numbers, setNumbers)}
             {!sellers.length && (

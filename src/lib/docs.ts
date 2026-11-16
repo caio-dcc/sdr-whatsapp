@@ -127,6 +127,23 @@ export const SECTIONS: DocSection[] = [
         body: ['O histórico dos números vira conversas **somente de consulta/atendimento humano**: a IA **não responde** a elas e elas ficam **fora dos relatórios**.'],
       },
       {
+        title: 'Objetivo e ferramentas do agente',
+        body: [
+          'Cada finalidade da prospecção tem uma **meta**: **SDR** marca reunião com um advogado; **Cobrança** recebe (gera o **link de pagamento**); **Negociação** chega a um acordo; **Venda** compra o **precatório** (levanta os dados, cria o card e marca reunião).',
+          'Ferramentas: **gerar_link_pagamento** (só com valor do card ou combinado no chat, e dentro do limite), **criar_card_bitrix**, **avisar_equipe_messenger** (mensagem no messenger do Bitrix, máx. 3 por conversa), **listar_advogados** e **agendar_reuniao** (escolhe um advogado da lista pelo nome).',
+          'O link é configurado em **Configurações → Pagamento** (URL própria com `{{valor}}` ou Mercado Pago). As **instruções da equipe** são ordens para a IA: ela nunca as repete ao cliente.',
+        ],
+      },
+      {
+        title: 'Prospecção automática (Bitrix)',
+        body: [
+          'Quando o card **cai na etapa** do webhook, o Bitrix chama o sistema, que **lê o card**, acha o telefone e a IA começa a conversa. O telefone pode estar no contato, no próprio card ou no campo **“número correto”**.',
+          'Cada webhook tem o **objetivo da IA** (finalidade, tom, instrução e como abrir). Contatos que já estavam no histórico do WhatsApp **entram na prospecção**; quem **já foi prospectado** não recebe mensagem de novo.',
+          'Em **Configurações → Bitrix24** o painel **Prontidão** mostra o que falta (HTTPS público, chave de IA, números, evento recebido) e **“Testar com um card”** mostra o que aconteceria, sem enviar nada.',
+          'No Bitrix é preciso cadastrar o **webhook de SAÍDA** apontando para a URL do webhook (só funciona em **HTTPS** público).',
+        ],
+      },
+      {
         title: 'Segurança da IA',
         body: ['A IA **nunca revela dados de outros clientes**, só consulta processos do **CPF que o próprio cliente informou** e **não promete** resultado, prazo ou valor fora dos documentos.'],
       },
@@ -233,6 +250,9 @@ export const API: { group: string; routes: ApiRoute[] }[] = [
       { method: 'PUT', path: '/api/settings/operation', perm: 'admin', what: 'Horários, limites e tempos.' },
       { method: 'PUT', path: '/api/settings/llm', perm: 'admin', what: 'Provedor e modelo de IA.' },
       { method: 'PUT', path: '/api/settings/secret', perm: 'admin', what: 'Chaves de API.' },
+      { method: 'GET', path: '/api/readiness', perm: 'admin', what: 'Checagem de **prontidão** da prospecção automática (o que falta e como resolver).' },
+      { method: 'POST', path: '/api/settings/hooks/:id/test', perm: 'admin', what: '**Testa o webhook com um card real**, sem enviar nada ao cliente.' },
+      { method: 'PUT', path: '/api/settings/payment', perm: 'admin', what: 'Provedor do **link de pagamento** e valor máximo.' },
       { method: 'PUT', path: '/api/settings/legal', perm: 'admin', what: 'Consulta de processos.' },
       { method: 'GET', path: '/api/llm/models', perm: 'admin', what: 'Modelos disponíveis no provedor.' },
       { method: 'GET', path: '/api/events', perm: 'admin', what: 'Registro de eventos do sistema.' },

@@ -14,24 +14,41 @@ import { AuthGate } from './AuthGate'
 import { ClickPulse } from './ClickPulse'
 import { StraightSpinner } from './StraightLoader'
 
-// Paleta global baseada em rgba(75, 122, 24, 1) (#4b7a18)
+// Identidade visual: verde #0A8F63 (shade 6) e menta #52EDB2 (shade 3) do símbolo; tinta #0E1116 e creme #F2EFE8
 const brand: MantineColorsTuple = [
-  '#f2f8eb',
-  '#e2efd4',
-  '#c4dea9',
-  '#a4cb7d',
-  '#84b653',
-  '#659931',
-  '#4b7a18', // shade 6: rgba(75, 122, 24, 1)
-  '#406814',
-  '#335410',
-  '#253d0b',
+  '#e9fcf4',
+  '#c9f7e5',
+  '#9ff2d2',
+  '#52edb2', // menta do símbolo (versão escura)
+  '#2cd69a',
+  '#14b080',
+  '#0a8f63', // verde do símbolo: shade 6, cor primária
+  '#087a54',
+  '#066143',
+  '#044a33',
+]
+
+// escala escura em torno da tinta #0E1116 (fundo do app = dark[7]); dark[0] é o creme #F2EFE8 (texto)
+const dark: MantineColorsTuple = [
+  '#F2EFE8',
+  '#d9d6cf',
+  '#b9b7b1',
+  '#93959a',
+  '#2f3640',
+  '#252b34',
+  '#1a2028',
+  '#0E1116',
+  '#0a0d11',
+  '#06080a',
 ]
 
 const theme = createTheme({
   colors: {
     brand,
+    dark,
   },
+  white: '#F2EFE8',
+  black: '#0E1116',
   primaryColor: 'brand',
   primaryShade: 6,
   // fonte do sistema: nada para baixar (performance)
@@ -57,7 +74,7 @@ const theme = createTheme({
     Avatar: Avatar.extend({ defaultProps: { radius: 'sm' } }),
     Button: Button.extend({ defaultProps: { radius: 'sm' } }),
     // único loader do sistema: linhas retas (substitui o oval do Mantine em botões, listas, modais…)
-    Loader: Loader.extend({ defaultProps: { type: 'straight', loaders: { ...Loader.defaultLoaders, straight: StraightSpinner } } }),
+    Loader: Loader.extend({ defaultProps: { type: 'straight', color: 'brand.3', loaders: { ...Loader.defaultLoaders, straight: StraightSpinner } } }),
     // todos os badges: sólidos, cantos quase retos, verde padrão (cores semânticas continuam por badge)
     Badge: Badge.extend({ defaultProps: { color: 'brand', radius: 'xs', variant: 'filled', autoContrast: true } }),
     // todo label de campo (TextInput, Select, Textarea, NumberInput…) tem 5px de respiro até o input

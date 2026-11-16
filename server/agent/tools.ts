@@ -1,8 +1,11 @@
 import { tool, type StructuredToolInterface } from '@langchain/core/tools'
 import { z } from 'zod'
 import type { Instance, Outcome, OutcomeKind } from '@shared/types'
-import { addMeeting, convRaw, getConversation, getLead, listMessages, logEvent, meetingForConversation, operationSettings, patchConversation, patchLead, patchMeeting, sellers } from '../repo'
-import { availableSlots, brTs, fmtBr, pickSeller } from '../flows/schedule'
+import { addMeeting, bitrixSettings, convRaw, destinationForLead, getConversation, getLead, listMessages, logEvent, meetingForConversation, operationSettings, patchConversation, patchLead, patchMeeting, sellers } from '../repo'
+import { bitrixConfigured, createSuccessItem, notifyUser } from '../bitrix'
+import { amountsIn, createPaymentLink, fmtBRL, paymentConfigured } from '../payments'
+import { cardOf, manualOf } from './prompt'
+import { availableSlots, brParts, brTs, fmtBr, pickSeller } from '../flows/schedule'
 import { clip, findCpfs, fold, validCpf } from '../util'
 import { formatLegal, searchProcessesByCpf } from './legal'
 import { classifyReply } from '../flows/classify'
@@ -13,6 +16,8 @@ import { classifyReply } from '../flows/classify'
  */
 
 export interface Pending {
+  /** link de pagamento gerado: a mensagem ao cliente precisa conter este link */
+  link?: string
   outcome?: { outcome: Outcome; kind: OutcomeKind; note: string }
   handoff?: string
 }
@@ -46,7 +51,7 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
     tool(
       async () => {
         const { slots, sellerCount } = availableSlots(5, 10)
-        if (!sellerCount) return 'Nenhum vendedor está cadastrado para reuniões. Diga ao cliente que um especialista entrará em contato e use chamar_atendente_humano.'
+        if (!sellerCount) return `Ainda não há agenda de vendedores cadastrada. Combine direto com o cliente um dia e horário (dias úteis, entre ${op.meetingHours.start} e ${op.meetingHours.end}, Brasília) e, assim que ele aceitar um horário, chame agendar_reuniao com esse horário: a equipe define o advogado depois. Não invente horários além desse intervalo.`
         if (!slots.length) return 'Sem horários livres nos próximos dias. Diga que um especialista entrará em contato e use chamar_atendente_humano.'
         return `Horários livres (Brasília), reuniões de ${op.meetingMinutes} min:\n${slots.map((s) => `- ${fmtBr(s.startTs)}  [inicio=${new Date(s.startTs - 3 * 3600_000).toISOString().slice(0, 16)}]`).join('\n')}\nOfereça 2 ou 3 opções ao cliente.`
       },
@@ -54,11 +59,15 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
     ),
 
     tool(
-      async (a: { inicio: string; assunto?: string }) => {
+      async (a: { inicio: string; assunto?: string; advogado?: string }) => {
         const m = dayRe.exec(String(a.inicio ?? ''))
         if (!m) return 'Formato inválido. Use inicio no formato AAAA-MM-DDTHH:mm (horário de Brasília), como em horarios_disponiveis.'
         const startTs = brTs(m[1], m[2])
-        const r = pickSeller(startTs)
+        // sem vendedores cadastrados: registra o aceite mesmo assim (a equipe define o advogado depois)
+        const p = brParts(startTs)
+        const noTeam = sellers().length === 0
+        if (noTeam && (startTs < Date.now() + 30 * 60_000 || !op.meetingHours.days.includes(p.dow) || p.hm < op.meetingHours.start || p.hm >= op.meetingHours.end)) return `Não foi possível agendar: horário passado ou fora do atendimento (${op.meetingHours.start}–${op.meetingHours.end}, dias úteis). Combine outro horário com o cliente e chame agendar_reuniao de novo.`
+        const r = noTeam ? ({ ok: true, seller: null, endTs: startTs + op.meetingMinutes * 60_000 } as const) : pickSeller(startTs, a.advogado)
         if (!r.ok) return `Não foi possível agendar: ${r.reason} Chame horarios_disponiveis e ofereça outro horário.`
         const old = meetingForConversation(ctx.conversationId)
         if (old) patchMeeting(old.id, { status: 'cancelled' })
@@ -69,17 +78,17 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
           title: `Reunião SDR — ${l.name ?? l.phone}${a.assunto ? ` (${clip(a.assunto, 60)})` : ''}`,
           startTs,
           endTs: r.endTs,
-          assigneeId: r.seller.id,
+          assigneeId: r.seller?.id ?? null,
           notes: a.assunto ?? '',
         })
-        ctx.pending.outcome = { outcome: 'success', kind: 'meeting', note: `Reunião em ${fmtBr(startTs)} com ${r.seller.name}` }
-        logEvent('meeting', `Reunião agendada: ${fmtBr(startTs)} com ${r.seller.name}`, { conversationId: ctx.conversationId })
-        return ok(`Reunião agendada para ${fmtBr(meet.startTs)} com ${r.seller.name}. Confirme ao cliente o dia, o horário e o nome do vendedor, agradeça e despeça-se. A conversa será encerrada como sucesso.`)
+        ctx.pending.outcome = { outcome: 'success', kind: 'meeting', note: `Reunião em ${fmtBr(startTs)} com ${r.seller?.name ?? 'advogado a definir pela equipe'}` }
+        logEvent('meeting', `Reunião agendada: ${fmtBr(startTs)} com ${r.seller?.name ?? 'advogado a definir'}`, { conversationId: ctx.conversationId })
+        return ok(r.seller ? `Reunião agendada para ${fmtBr(meet.startTs)} com ${r.seller.name}. Confirme ao cliente apenas o dia e o horário, agradeça e despeça-se (não pergunte contato nem prometa link). A conversa será encerrada como sucesso.` : `Reunião registrada para ${fmtBr(meet.startTs)}; um advogado da equipe será definido e entrará em contato. Confirme ao cliente apenas o dia e o horário (não cite nome de advogado nem link), agradeça e despeça-se. A conversa será encerrada como sucesso.`)
       },
       {
         name: 'agendar_reuniao',
         description: 'Agenda a reunião do cliente com um vendedor livre no horário escolhido. Use só depois de o cliente escolher um horário.',
-        schema: z.object({ inicio: z.string().describe('Início no formato AAAA-MM-DDTHH:mm, horário de Brasília'), assunto: z.string().optional().describe('Assunto resumido da reunião') }),
+        schema: z.object({ inicio: z.string().describe('Início no formato AAAA-MM-DDTHH:mm, horário de Brasília'), assunto: z.string().optional().describe('Assunto resumido da reunião'), advogado: z.string().optional().describe('Nome (ou parte do nome) do advogado da lista, se o cliente pediu um específico') }),
       },
     ),
 
@@ -177,6 +186,86 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
         name: 'chamar_atendente_humano',
         description: 'Passa a conversa a uma pessoa: o cliente pediu um humano, está irritado ou a pergunta foge do que você pode responder com segurança.',
         schema: z.object({ motivo: z.string() }),
+      },
+    ),
+
+    tool(
+      async () => {
+        const team = sellers()
+        return team.length ? `Advogados/vendedores disponíveis para reunião:\n${team.map((s) => `- ${s.name}`).join('\n')}\nPara marcar com um deles, passe o nome em agendar_reuniao (campo advogado); sem nome, o sistema escolhe o mais livre.` : 'Nenhum advogado cadastrado. Use chamar_atendente_humano.'
+      },
+      { name: 'listar_advogados', description: 'Lista os advogados (vendedores) cadastrados que podem atender a reunião.', schema: z.object({}) },
+    ),
+
+    tool(
+      async (a: { valor: number; descricao?: string }) => {
+        const manual = manualOf(lead())
+        if (!manual || manual.kind === 'sdr') return 'Não se aplica: link de pagamento só existe nas finalidades Cobrança, Negociação e Venda.'
+        if (!paymentConfigured()) return 'Link de pagamento não configurado. Diga ao cliente que um atendente enviará o link e use chamar_atendente_humano.'
+        const valor = Math.round(Number(a.valor) * 100) / 100
+        if (!(valor > 0)) return 'Valor inválido.'
+        // fidelidade: só cobra um valor que está no card/formulário ou que foi dito na conversa
+        const known = [...Object.values(cardOf(lead())), ...Object.values(lead().data).filter((v): v is string => typeof v === 'string'), ...listMessages(ctx.conversationId, 100).filter((m) => m.author !== 'system').map((m) => m.text)].flatMap(amountsIn)
+        if (!known.some((k) => Math.abs(k - valor) < 0.01)) return `Recusado: ${fmtBRL(valor)} não consta no card, no formulário nem na conversa. Confirme o valor com o cliente (ou use o do card) antes de gerar o link.`
+        try {
+          const link = await createPaymentLink({ amount: valor, description: a.descricao?.trim() || `Pagamento ${manual.company || ''}`.trim(), reference: ctx.conversationId, name: lead().name, phone: lead().phone })
+          patchLead(ctx.leadId, { data: { paymentLink: link, paymentAmount: valor } })
+          ctx.pending.link = link
+          ctx.pending.outcome = { outcome: 'success', kind: 'payment', note: `Link de pagamento de ${fmtBRL(valor)} enviado` }
+          logEvent('payment', `Link de pagamento de ${fmtBRL(valor)} gerado.`, { conversationId: ctx.conversationId })
+          return `Link gerado: ${link}\nEscreva ao cliente o valor (${fmtBRL(valor)}) e inclua este link EXATAMENTE como está na mensagem. Depois despeça-se: a conversa será encerrada como concluída.`
+        } catch (e) {
+          return `Não foi possível gerar o link: ${e instanceof Error ? e.message : String(e)}. Diga que um atendente enviará o link e use chamar_atendente_humano.`
+        }
+      },
+      {
+        name: 'gerar_link_pagamento',
+        description: 'Gera o link de pagamento da cobrança DEPOIS de o cliente concordar em pagar. O valor precisa constar no card ou ter sido combinado na conversa.',
+        schema: z.object({ valor: z.number().describe('Valor em reais (ex.: 1500.50)'), descricao: z.string().optional().describe('Descrição curta do que está sendo pago') }),
+      },
+    ),
+
+    tool(
+      async (a: { titulo: string; observacoes?: string }) => {
+        const l = lead()
+        if (!bitrixConfigured()) return 'Bitrix não configurado: não é possível criar o card. Use chamar_atendente_humano se for importante.'
+        if ((l.data as { cardCreated?: unknown }).cardCreated) return `O card já foi criado (${String((l.data as { cardCreated?: unknown }).cardCreated)}).`
+        try {
+          const lines = [a.observacoes?.trim(), `Telefone: +${l.phone}`, ...Object.entries(cardOf(l)).map(([k, v]) => `${k}: ${clip(v, 200)}`)].filter(Boolean).join('\n')
+          const made = await createSuccessItem({ title: clip(a.titulo.trim() || `WhatsApp — ${l.name ?? l.phone}`, 120), name: l.name, phone: l.phone, comments: lines, dest: destinationForLead(l.id) })
+          patchLead(l.id, { bitrixId: `${made.entity}:${made.id}`, data: { cardCreated: `${made.entity}:${made.id}` } })
+          logEvent('bitrix', `Card criado pelo agente: ${made.entity} #${made.id}.`, { conversationId: ctx.conversationId })
+          return `Card criado no Bitrix (${made.entity === 'deal' ? 'negócio' : 'lead'} #${made.id}). Não diga isso ao cliente; siga a conversa.`
+        } catch (e) {
+          return `Não foi possível criar o card: ${e instanceof Error ? e.message : String(e)}`
+        }
+      },
+      {
+        name: 'criar_card_bitrix',
+        description: 'Cria o card (negócio/lead) deste cliente no Bitrix, com as informações levantadas. Use quando houver algo concreto a registrar (interesse real, dados do precatório, acordo). Cria no máximo um por cliente.',
+        schema: z.object({ titulo: z.string().describe('Título do card'), observacoes: z.string().optional().describe('Resumo das informações levantadas (sem inventar)') }),
+      },
+    ),
+
+    tool(
+      async (a: { mensagem: string }) => {
+        const sent = Number((lead().data as { messengerNotices?: unknown }).messengerNotices ?? 0)
+        if (sent >= 3) return 'Limite de avisos desta conversa atingido (3).'
+        if (!bitrixConfigured()) return 'Bitrix não configurado: não foi possível avisar a equipe.'
+        const ids = new Set([...sellers().map((s) => s.bitrixUserId).filter((x): x is string => !!x), ...bitrixSettings().notifyUserIds])
+        if (!ids.size) return 'Ninguém cadastrado para receber o aviso (Permissões → vendedor com ID do Bitrix, ou Configurações → Avisar também).'
+        const l = lead()
+        const text = `📣 Aviso do SDR (WhatsApp) — ${l.name ?? 'Cliente'} (+${l.phone})\n${clip(a.mensagem, 600)}`
+        let ok = 0
+        for (const id of ids) await notifyUser(id, text).then(() => ok++).catch(() => undefined)
+        patchLead(l.id, { data: { messengerNotices: sent + 1 } })
+        logEvent('bitrix', `Aviso enviado no messenger do Bitrix a ${ok} pessoa(s).`, { conversationId: ctx.conversationId })
+        return ok ? `Equipe avisada no messenger do Bitrix (${ok}). Não diga isso ao cliente.` : 'Não foi possível entregar o aviso no Bitrix.'
+      },
+      {
+        name: 'avisar_equipe_messenger',
+        description: 'Manda uma mensagem no messenger do Bitrix para os advogados/vendedores (ex.: cliente quer negociar, dúvida que só humano resolve, oportunidade quente). Máximo 3 por conversa.',
+        schema: z.object({ mensagem: z.string().describe('O que a equipe precisa saber, em 1-3 frases') }),
       },
     ),
 

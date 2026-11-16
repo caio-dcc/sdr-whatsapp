@@ -16,7 +16,10 @@ import { Empty, PanelShell, StatusBadge } from './common'
 
 const toast = (e: unknown) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
 
-const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onAgent, onRemove }: { i: Instance; admin: boolean; agents: { value: string; label: string }[]; onQr: () => void; onAgent: () => void; onRemove: () => void }) {
+/** botões do cabeçalho: 25% maiores e com +5px de padding interno */
+const HEADER_BTN = { zoom: 1.25, height: 'auto', minHeight: 'var(--button-height)', paddingBlock: 5, paddingInline: 'calc(var(--button-padding-x) + 5px)' } as const
+
+const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onRemove }: { i: Instance; admin: boolean; agents: { value: string; label: string }[]; onQr: () => void; onRemove: () => void }) {
   const qc = useQueryClient()
   const run = async (fn: () => Promise<unknown>) => {
     try {
@@ -30,7 +33,7 @@ const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onAgent,
   return (
     <div className="rounded-md border border-[var(--mantine-color-dark-5)] bg-[var(--mantine-color-dark-6)] p-2">
       <Group justify="space-between" wrap="nowrap" align="flex-start">
-        <Stack gap={2} miw={0} p={7}>
+        <Stack gap={2} miw={0} p={7} flex={1}>
           <Group gap={6} wrap="nowrap">
             <IconBrandWhatsapp size={16} color="var(--mantine-primary-color-filled)" style={{ flex: 'none' }} />
             <Text size="sm" fw={600} truncate>
@@ -46,21 +49,22 @@ const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onAgent,
               {i.lastError}
             </Text>
           )}
-          <Group gap={6} mt={2} wrap="nowrap">
+          <Group gap="md" mt={6} wrap="nowrap" w="100%">
             <Select
               size="xs"
-              w={170}
+              flex={1}
+              miw={170}
               aria-label="Agente que atende este número"
-              placeholder="Sem agente"
+              placeholder="Escolha o agente"
               data={agents}
               value={i.agentId}
               disabled={!admin}
-              clearable
-              onChange={(v) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agentId: v } }))}
+              allowDeselect={false}
+              onChange={(v) => v && run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agentId: v } }))}
             />
-            <Switch size="xs" checked={i.agent.enabled} disabled={!admin || !i.agentId} onChange={(e) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agent: { enabled: e.currentTarget.checked } } }))} label="Agente SDR" />
-            <Text size="xs" c="dimmed">
-              · docs {i.docCounts.join('/')}
+            <Switch size="xs" checked={i.agent.enabled} disabled={!admin} onChange={(e) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agent: { enabled: e.currentTarget.checked } } }))} label="Ligado" />
+            <Text size="xs" c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap' }}>
+              docs {i.docCounts.join('/')}
             </Text>
           </Group>
         </Stack>
@@ -72,11 +76,6 @@ const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onAgent,
               </ActionIcon>
             </Tooltip>
           )}
-          <Tooltip label="Treinar agente (documentos)">
-            <ActionIcon variant="subtle" size={38} onClick={onAgent} aria-label="Treinar agente">
-              <IconRobot size={26} />
-            </ActionIcon>
-          </Tooltip>
           {admin && (
             <>
               <Tooltip label={i.status === 'open' ? 'Reconectar' : 'Conectar'}>
@@ -102,6 +101,7 @@ export function InstancesPanel() {
   const { data: me } = useMe()
   const qc = useQueryClient()
   const [adding, setAdding] = useState(false)
+  const [newAgent, setNewAgent] = useState<string | null>(null)
   const [label, setLabel] = useState('')
   const [qrId, setQrId] = useState<string | null>(null)
   const { data: agents = [] } = useAgents()
@@ -112,7 +112,7 @@ export function InstancesPanel() {
 
   const create = async () => {
     try {
-      const inst = await api<Instance>('/instances', { body: { label } })
+      const inst = await api<Instance>('/instances', { body: { label, agentId: newAgent ?? agents[0]?.id } })
       await qc.invalidateQueries({ queryKey: qk.dashboard })
       setAdding(false)
       setLabel('')
@@ -150,11 +150,11 @@ export function InstancesPanel() {
         count={instances.length}
         right={
           <Group gap={6} wrap="nowrap">
-            <Button data-tour="btn-agents" size="compact-xs" variant="light" leftSection={<IconRobot size={13} />} onClick={() => { setAgentId(null); setAgentOpen(true) }}>
+            <Button data-tour="btn-agents" size="compact-xs" style={HEADER_BTN} variant="light" leftSection={<IconRobot size={13} />} onClick={() => { setAgentId(null); setAgentOpen(true) }}>
               Agentes
             </Button>
             {admin && (
-              <Button data-tour="btn-add-instance" size="compact-xs" leftSection={<IconPlus size={13} />} onClick={() => setAdding(true)}>
+              <Button data-tour="btn-add-instance" size="compact-xs" style={HEADER_BTN} leftSection={<IconPlus size={13} />} onClick={() => { setNewAgent(agents[0]?.id ?? null); setAdding(true) }}>
                 Adicionar
               </Button>
             )}
@@ -164,7 +164,7 @@ export function InstancesPanel() {
         {instances.length ? (
           <div className="flex flex-col gap-1.5 p-2">
             {instances.map((i) => (
-              <InstanceRow key={i.id} i={i} admin={admin} agents={agentOptions} onQr={() => setQrId(i.id)} onAgent={() => { setAgentId(i.agentId); setAgentOpen(true) }} onRemove={() => remove(i)} />
+              <InstanceRow key={i.id} i={i} admin={admin} agents={agentOptions} onQr={() => setQrId(i.id)} onRemove={() => remove(i)} />
             ))}
           </div>
         ) : (
@@ -175,10 +175,11 @@ export function InstancesPanel() {
       <Modal opened={adding} onClose={() => setAdding(false)} title="Nova conexão de WhatsApp" centered size="sm">
         <Stack>
           <TextInput label="Nome da conexão" placeholder="Ex.: Comercial 01" value={label} onChange={(e) => setLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && label.trim() && create()} />
+          <Select label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agentOptions} value={newAgent} onChange={setNewAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
           <Text size="xs" c="dimmed">
             Depois de criar, vincule o número pelo QR code (WhatsApp → Aparelhos conectados) ou por código de pareamento.
           </Text>
-          <Button onClick={create} disabled={!label.trim()}>
+          <Button onClick={create} disabled={!label.trim() || !(newAgent ?? agents[0]?.id)}>
             Criar e vincular
           </Button>
         </Stack>

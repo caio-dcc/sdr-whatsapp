@@ -1,7 +1,9 @@
 import type {
   Agent,
   AgentHookLink,
+  AgentMessages,
   CardField,
+  HookPlaybook,
   Triage,
   AgentConfig,
   AgentDocMeta,
@@ -25,6 +27,7 @@ import type {
   LegalSettings,
   LlmSettings,
 } from '@shared/types'
+import { DEFAULT_MESSAGES, MANUAL_KINDS } from '@shared/types'
 import { scoreOf } from '@shared/score'
 import { all, db, get, json, run } from './db'
 import { emit } from './bus'
@@ -84,6 +87,8 @@ export interface HookRec {
   instanceIds?: string[]
   /** informações do card entregues à IA ao prospectar */
   cardFields?: CardField[]
+  /** como a IA conduz os leads deste webhook */
+  playbook?: HookPlaybook | null
 }
 
 /** lista os webhooks; na 1ª vez cria o "Webhook principal" (aproveitando o token e o filtro antigos, se existirem) */
@@ -140,6 +145,13 @@ export function hookInstanceIds(leadId: string): string[] {
   return ids.filter((id) => alive.has(id))
 }
 export const hookByToken = (t: string) => listHooks().find((h) => h.token === t)
+/** data.manual dos leads de um webhook (finalidade, tom e instrução): a IA conduz como na Prospecção manual */
+export function playbookData(hookId: string | null | undefined): { manual?: Record<string, unknown> } {
+  const p = hookById(hookId)?.playbook
+  if (!p) return {}
+  const base = MANUAL_KINDS.find((k) => k.value === p.kind)?.instruction ?? ''
+  return { manual: { kind: p.kind, tone: p.tone, company: '', instruction: p.instruction.trim() || base, ...(p.opening?.trim() ? { opening: p.opening.trim() } : {}) } }
+}
 export const hookById = (id: string | null | undefined) => (id ? listHooks().find((h) => h.id === id) : undefined)
 export const defaultDestination = (): BitrixDestination => {
   const b = bitrixSettings()
@@ -248,7 +260,7 @@ export function deleteCollaborator(id: string) {
 
 /* ------------------------------ instâncias ------------------------------ */
 
-export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', company: '', extra: '', tts: false, ttsVoice: 'nova' }
+export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', company: '', extra: '', tts: false, ttsVoice: 'nova', messages: { ...DEFAULT_MESSAGES }, reaskEnabled: true }
 const today = () => new Date().toISOString().slice(0, 10)
 
 /* ------------------------------ agentes ------------------------------ */
@@ -266,6 +278,8 @@ const toAgent = (r: any): Agent => ({
   extra: r.extra,
   tts: !!r.tts,
   ttsVoice: r.tts_voice || 'nova',
+  messages: { confirm: r.msg_confirm || DEFAULT_MESSAGES.confirm, reask: r.msg_reask || DEFAULT_MESSAGES.reask, nudge: r.msg_nudge || DEFAULT_MESSAGES.nudge, afterConfirm: r.msg_after || DEFAULT_MESSAGES.afterConfirm },
+  reaskEnabled: !r.msg_reask_off,
   docCounts: docCountsOf(r.id),
   instanceIds: all<{ id: string }>('SELECT id FROM instances WHERE agent_id = ? ORDER BY priority, created_at', r.id).map((i) => i.id),
   createdAt: r.created_at,
@@ -291,10 +305,17 @@ export function createAgent(p: { label: string; name?: string; company?: string;
   emit({ type: 'agent' })
   return getAgent(id)!
 }
-export function patchAgent(id: string, p: { label?: string; name?: string; company?: string; extra?: string; tts?: boolean; ttsVoice?: string }) {
+export function patchAgent(id: string, p: { label?: string; name?: string; company?: string; extra?: string; tts?: boolean; ttsVoice?: string; messages?: Partial<AgentMessages>; reaskEnabled?: boolean }) {
   const cur = getAgent(id)
   if (!cur) return undefined
   run('UPDATE agents SET label = ?, name = ?, company = ?, extra = ?, tts = ?, tts_voice = ? WHERE id = ?', p.label ?? cur.label, p.name?.trim() || cur.name, p.company ?? cur.company, p.extra ?? cur.extra, +(p.tts ?? cur.tts), p.ttsVoice ?? cur.ttsVoice, id)
+  if (p.messages) {
+    const m = { ...cur.messages, ...p.messages }
+    // texto igual ao padrão (ou vazio) = usa o padrão
+    const own = (k: keyof AgentMessages) => (m[k].trim() && m[k].trim() !== DEFAULT_MESSAGES[k] ? m[k].trim() : '')
+    run('UPDATE agents SET msg_confirm = ?, msg_reask = ?, msg_nudge = ?, msg_after = ? WHERE id = ?', own('confirm'), own('reask'), own('nudge'), own('afterConfirm'), id)
+  }
+  if (p.reaskEnabled !== undefined) run('UPDATE agents SET msg_reask_off = ? WHERE id = ?', +!p.reaskEnabled, id)
   emit({ type: 'agent' })
   return getAgent(id)!
 }
@@ -303,6 +324,15 @@ export function deleteAgent(id: string) {
   run('UPDATE leads SET agent_id = NULL WHERE agent_id = ?', id)
   run('DELETE FROM agents WHERE id = ?', id)
   emit({ type: 'agent' })
+}
+/** garante a regra "todo número tem agente": números sem agente (ou com agente que sumiu) passam para o primeiro agente */
+export function ensureInstanceAgents() {
+  const orphans = all<{ id: string }>('SELECT id FROM instances WHERE agent_id IS NULL OR agent_id NOT IN (SELECT id FROM agents)')
+  if (!orphans.length) return 0
+  const agent = ensureDefaultAgent()
+  for (const o of orphans) run('UPDATE instances SET agent_id = ? WHERE id = ?', agent.id, o.id)
+  logEvent('agent', `${orphans.length} número(s) estavam sem agente e passaram para “${agent.label}”.`, { level: 'warn' })
+  return orphans.length
 }
 /** garante que exista ao menos um agente (instalacoes novas) */
 export const ensureDefaultAgent = () => listAgents()[0] ?? createAgent({ label: 'Agente SDR' })
@@ -326,7 +356,7 @@ const toInstance = (r: any): Instance => {
     createdAt: r.created_at,
     agentId: agent?.id ?? null,
     // a chave do numero so vale se ele tem agente; nome, empresa e instrucoes vem do agente
-    agent: { enabled: (own.enabled ?? true) && !!agent, name: agent?.name ?? DEFAULT_AGENT.name, company: agent?.company ?? '', extra: agent?.extra ?? '', tts: agent?.tts ?? false, ttsVoice: agent?.ttsVoice ?? 'nova' },
+    agent: { enabled: (own.enabled ?? true) && !!agent, name: agent?.name ?? DEFAULT_AGENT.name, company: agent?.company ?? '', extra: agent?.extra ?? '', tts: agent?.tts ?? false, ttsVoice: agent?.ttsVoice ?? 'nova', messages: agent?.messages ?? { ...DEFAULT_MESSAGES }, reaskEnabled: agent?.reaskEnabled ?? true },
     docCounts: agent?.docCounts ?? [0, 0, 0],
     activeConversations: get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE instance_id = ? AND mode != 'closed' AND imported = 0", r.id)?.n ?? 0,
   }
@@ -345,7 +375,8 @@ export function createInstance(label: string, agentId?: string | null) {
   emit({ type: 'agent' })
   return getInstance(id)!
 }
-export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: { enabled?: boolean }; agentId?: string | null }) {
+/** todo número tem um agente: o agente nunca é removido do número, só trocado por outro que exista */
+export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: { enabled?: boolean }; agentId?: string }) {
   const row = get<{ agent: string; agent_id: string | null }>('SELECT agent, agent_id FROM instances WHERE id = ?', id)
   const cur = getInstance(id)
   if (!row || !cur) return undefined
@@ -356,7 +387,7 @@ export function patchInstance(id: string, p: { label?: string; enabled?: boolean
     +(p.enabled ?? cur.enabled),
     p.priority ?? cur.priority,
     JSON.stringify({ enabled: p.agent?.enabled ?? own.enabled ?? true }),
-    p.agentId === undefined ? row.agent_id : p.agentId,
+    (p.agentId && getAgent(p.agentId)?.id) || row.agent_id,
     id,
   )
   emit({ type: 'instance', instanceId: id })
@@ -549,7 +580,34 @@ export const orphanConversations = () =>
   all<{ id: string; instance_id: string }>(
     "SELECT c.id, c.instance_id FROM conversations c JOIN instances i ON i.id = c.instance_id WHERE c.mode != 'closed' AND c.imported = 0 AND (i.status = 'logged_out' OR i.enabled = 0)",
   )
-export const activeConversationForLead = (leadId: string) => get<{ id: string }>("SELECT id FROM conversations WHERE lead_id = ? AND mode != 'closed' LIMIT 1", leadId)?.id
+/** conversa ativa DESTE lead criada pela prospecção (as importadas do histórico do WhatsApp não contam: o contato ainda não foi prospectado) */
+export const activeConversationForLead = (leadId: string) => get<{ id: string }>("SELECT id FROM conversations WHERE lead_id = ? AND mode != 'closed' AND imported = 0 LIMIT 1", leadId)?.id
+
+/**
+ * Um lead que já existe (mesmo telefone) deve ser prospectado de novo quando o card cai na etapa? Só se ainda NÃO foi prospectado:
+ * sem conversa criada pela prospecção, fora da fila e com número válido no WhatsApp. (Contatos do histórico importado entram.)
+ */
+export function prospectable(leadId: string): { ok: true } | { ok: false; why: string } {
+  const l = getLead(leadId)
+  if (!l) return { ok: false, why: 'lead não encontrado' }
+  if (get("SELECT 1 FROM conversations WHERE lead_id = ? AND imported = 0 LIMIT 1", leadId)) return { ok: false, why: 'esse contato já foi prospectado (existe conversa)' }
+  if (l.status === 'queued') return { ok: false, why: 'já está na fila de prospecção' }
+  if (l.status === 'invalid') return { ok: false, why: 'o número não tem WhatsApp (marcado como inválido)' }
+  if (l.status === 'opted_out') return { ok: false, why: 'o contato pediu para não ser procurado' }
+  return { ok: true }
+}
+
+/** o que o Bitrix mandou por último para cada webhook (aparece na checagem de prontidão) */
+export interface HookStat {
+  at: number
+  result: string
+}
+export const hookStats = () => getSetting<Record<string, HookStat>>('hook_stats', {})
+export function touchHookStat(hookId: string, result: string) {
+  const all = hookStats()
+  all[hookId] = { at: Date.now(), result: result.slice(0, 240) }
+  run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', 'hook_stats', JSON.stringify(all))
+}
 export const lastConversationForLead = (leadId: string) => get<{ id: string }>('SELECT id FROM conversations WHERE lead_id = ? ORDER BY created_at DESC LIMIT 1', leadId)?.id
 
 export function createConversation(p: { leadId: string; instanceId: string; jid: string; lid?: string | null }) {

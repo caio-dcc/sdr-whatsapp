@@ -3,7 +3,7 @@
 import { memo, useRef, type ComponentType } from 'react'
 import { usePathname } from 'next/navigation'
 import { Indicator, Text } from '@mantine/core'
-import { IconBook2, IconBrandWhatsapp, IconCalendarEvent, IconChartBar, IconLayoutDashboard, IconLogout, IconSend, IconServer, IconSettings, type IconProps } from '@tabler/icons-react'
+import { IconBook2, IconCalendarEvent, IconChartBar, IconLayoutDashboard, IconLogout, IconSend, IconServer, IconSettings, type IconProps } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { useDashboard, useMe } from '@/lib/queries'
@@ -39,8 +39,6 @@ const NavTile = memo(function NavTile({ item, active, badge }: { item: NavItem; 
   )
 })
 
-/** só o contador do badge assina o painel (evita renderizar a sidebar toda a cada mensagem) */
-const useNeedsHuman = () => useDashboard((d) => d.needsHuman).data ?? 0
 const useOnline = () => {
   const q = useDashboard((d) => d.instances.some((i) => i.status === 'open'))
   return { server: !q.isError && q.data !== undefined, wa: !!q.data }
@@ -52,7 +50,6 @@ export function RightNav() {
   const qc = useQueryClient()
   const wrap = useRef<HTMLDivElement>(null)
   const { data: me } = useMe()
-  const needsHuman = useNeedsHuman()
   const online = useOnline()
 
   const isActive = (to: string) => (to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`))
@@ -68,9 +65,8 @@ export function RightNav() {
   return (
     <nav aria-label="Navegação principal" className="flex h-full w-full flex-col p-2">
       <div className="mb-3 flex flex-col items-center gap-1 p-1">
-        <div className="flex h-9 w-9 flex-none items-center justify-center rounded-md bg-[var(--mantine-primary-color-filled)] text-white">
-          <IconBrandWhatsapp size={22} />
-        </div>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/brand/simbolo-escuro.svg" alt="Operação SDR" width={44} height={44} className="flex-none" />
         <Text fw={700} lh={1.1} size="calc(10px + 0.1rem)" ta="center">
           Operação SDR
         </Text>
@@ -83,7 +79,7 @@ export function RightNav() {
       <div ref={wrap} className="relative grid grid-cols-1 content-start gap-1">
         <NavPill wrap={wrap} activeKey={activeKey} />
         {items.map((item) => (
-          <NavTile key={item.to} item={item} active={isActive(item.to)} badge={item.to === '/' ? needsHuman : 0} />
+          <NavTile key={item.to} item={item} active={isActive(item.to)} badge={0} />
         ))}
       </div>
 

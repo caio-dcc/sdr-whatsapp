@@ -9,11 +9,12 @@ import { HOST, PORT } from './config'
 import { onInstanceDown } from './flows/fallback'
 import { onIncoming } from './flows/inbound'
 import { startScheduler } from './flows/scheduler'
-import { logEvent } from './repo'
+import { ensureInstanceAgents, logEvent } from './repo'
 import * as wa from './whatsapp/manager'
 
 initAdminKey()
 ensureHooks()
+ensureInstanceAgents()
 
 const app = express()
 app.disable('x-powered-by')

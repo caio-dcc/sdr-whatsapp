@@ -1,7 +1,7 @@
 import { call, bitrixConfigured, fieldMeta, fieldText } from './bitrix'
 import { BitrixError } from './bitrix'
 import { logEvent, type HookRec } from './repo'
-import { errMsg, normalizePhone } from './util'
+import { errMsg, fold, normalizePhone } from './util'
 
 /*
  * Entrada de leads pelo webhook de SAÍDA do Bitrix24 (eventos ONCRMLEADADD/UPDATE, ONCRMDEALADD/UPDATE,
@@ -28,6 +28,26 @@ const phoneOf = (list: unknown): string | null => {
   }
   return null
 }
+const stripLabel = (l: string) => fold(l).replace(/^\s*\[[^\]]*\]\s*/, '').trim()
+const metaLabel = (code: string, m: any) => String(m?.[code]?.formLabel || m?.[code]?.listLabel || m?.[code]?.title || code)
+/** valor do 1º campo do registro cujo rótulo bate com a expressão (ignora prefixos como "[+]" e "[S]") */
+const byLabel = (rec: any, meta: Record<string, any>, re: RegExp): unknown => {
+  for (const [code, v] of Object.entries(rec ?? {})) if (re.test(stripLabel(metaLabel(code, meta))) && v != null && v !== '') return v
+  return undefined
+}
+const phoneFrom = (v: unknown): string | null => (Array.isArray(v) ? phoneOf(v) : typeof v === 'string' ? normalizePhone(v) : null)
+
+/**
+ * Telefone do cliente num card. Nem todo card tem contato vinculado (ex.: leads de landing page) e o telefone pode estar num
+ * campo do próprio card. Ordem: campo “número correto” → telefone do card/lead → telefone do contato → outros campos de telefone.
+ */
+export function findPhone(rec: any, meta: Record<string, any>, contact?: any): string | null {
+  return phoneFrom(byLabel(rec, meta, /^numero correto/)) ?? phoneOf(rec?.PHONE) ?? (contact ? phoneOf(contact.PHONE) : null) ?? phoneFrom(byLabel(rec, meta, /^(telefone|celular|whatsapp|fone)\b/))
+}
+const nameFrom = (rec: any, meta: Record<string, any>): string | null => {
+  const v = byLabel(rec, meta, /^(nome|nome do cliente|cliente)$/)
+  return typeof v === 'string' && v.trim() ? v.trim() : null
+}
 const fullName = (o: any) => [o?.NAME, o?.LAST_NAME].filter(Boolean).join(' ').trim() || null
 
 /** lê do registro os campos escolhidos no webhook (card e, nos negócios, também o contato) */
@@ -48,7 +68,8 @@ async function pickFields(hook: HookRec, kind: 'deal' | 'lead', card: any, conta
   return out
 }
 
-export const isBitrixEvent = (body: any) => typeof body?.event === 'string' && /^ONCRM(LEAD|DEAL|CONTACT)(ADD|UPDATE)$/i.test(body.event)
+// mover o negócio de funil dispara um evento próprio (ONCRMDEALMOVETOCATEGORY); a etapa é conferida na leitura do card
+export const isBitrixEvent = (body: any) => typeof body?.event === 'string' && /^ONCRM(LEAD|DEAL|CONTACT)(ADD|UPDATE)$|^ONCRMDEALMOVETOCATEGORY$/i.test(body.event)
 
 /** devolve o lead a prospectar, ou o motivo de ter sido ignorado */
 export async function leadFromBitrixEvent(body: any, hook: HookRec): Promise<{ lead?: BitrixLeadIn; ignored?: string }> {
@@ -69,16 +90,19 @@ export async function leadFromBitrixEvent(body: any, hook: HookRec): Promise<{ l
     if (event.includes('LEAD')) {
       const { result: l } = await call<any>('crm.lead.get', { id })
       if (only && String(l.STATUS_ID) !== only) return { ignored: `Etapa ${l.STATUS_ID} fora do filtro de prospecção.` }
-      const phone = phoneOf(l.PHONE)
-      return phone ? { lead: { phone, name: fullName(l) ?? l.TITLE ?? null, bitrixRef: `lead:${id}`, title: l.TITLE ?? null, fields: await pickFields(hook, 'lead', l) } } : { ignored: `Lead ${id} sem telefone válido.` }
+      const lmeta = await fieldMeta('lead').catch(() => ({}) as Record<string, any>)
+      const phone = findPhone(l, lmeta)
+      return phone ? { lead: { phone, name: fullName(l) ?? nameFrom(l, lmeta) ?? l.TITLE ?? null, bitrixRef: `lead:${id}`, title: l.TITLE ?? null, fields: await pickFields(hook, 'lead', l) } } : { ignored: `Lead ${id} sem telefone válido.` }
     }
     if (event.includes('DEAL')) {
       const { result: d } = await call<any>('crm.deal.get', { id })
       if (only && String(d.STAGE_ID) !== only) return { ignored: `Etapa ${d.STAGE_ID} fora do filtro de prospecção.` }
-      if (!d.CONTACT_ID) return { ignored: `Negócio ${id} sem contato vinculado.` }
-      const { result: c } = await call<any>('crm.contact.get', { id: d.CONTACT_ID })
-      const phone = phoneOf(c.PHONE)
-      return phone ? { lead: { phone, name: fullName(c), bitrixRef: `deal:${id}`, title: d.TITLE ?? null, fields: await pickFields(hook, 'deal', d, c) } } : { ignored: `Contato do negócio ${id} sem telefone válido.` }
+      // o contato vinculado é opcional: sem ele (ou sem telefone nele) o número vem de campos do próprio card
+      const c: any = d.CONTACT_ID ? ((await call<any>('crm.contact.get', { id: d.CONTACT_ID }).catch(() => ({ result: null }))).result ?? null) : null
+      const dmeta = await fieldMeta('deal').catch(() => ({}) as Record<string, any>)
+      const phone = findPhone(d, dmeta, c)
+      const name = (c ? fullName(c) : null) ?? nameFrom(d, dmeta)
+      return phone ? { lead: { phone, name, bitrixRef: `deal:${id}`, title: d.TITLE ?? null, fields: await pickFields(hook, 'deal', d, c) } } : { ignored: `Negócio ${id} sem telefone: não há nem no contato vinculado nem em campos do card (telefone, celular, WhatsApp, “número correto”).` }
     }
     const { result: c } = await call<any>('crm.contact.get', { id })
     const phone = phoneOf(c.PHONE)
@@ -102,6 +126,13 @@ export interface ImportedCard {
 
 const SKIP = /^(ID|LEAD_ID|COMPANY_ID|CONTACT_ID|CONTACT_IDS|CREATED_BY_ID|MODIFY_BY_ID|ASSIGNED_BY_ID|DATE_CREATE|DATE_MODIFY|MOVED_BY_ID|MOVED_TIME|LAST_ACTIVITY_BY|LAST_ACTIVITY_TIME|ORIGIN_ID|ORIGINATOR_ID|PHONE|WEB|IM|LINK|UTM_.*|SEARCH_CONTENT|IS_.*|HAS_.*|OPENED|CATEGORY_ID|STAGE_SEMANTIC_ID)$/
 
+/** só estas informações do card vão para a IA (rótulo sem prefixos como "[+]" / "[S]" / "Contato ·") */
+const KEEP = [/^telefone/, /^cpf/, /^informacoes extras/, /^numero correto/, /^total$/, /^nome$/, /^estado$/]
+const keepLabel = (label: string) => {
+  const t = fold(label).replace(/^contato\s*·\s*/, '').replace(/^\s*\[[^\]]*\]\s*/, '').trim()
+  return KEEP.some((r) => r.test(t))
+}
+
 /** lê um card do Bitrix pelo ID (para preencher a prospecção manual) */
 export async function importCard(entity: 'deal' | 'lead', id: string): Promise<ImportedCard> {
   if (!bitrixConfigured()) throw new BitrixError('Webhook de entrada do Bitrix não configurado (Configurações → Bitrix24).')
@@ -111,7 +142,7 @@ export async function importCard(entity: 'deal' | 'lead', id: string): Promise<I
       if (SKIP.test(code)) continue
       const text = fieldText(v, meta[code])
       const label = String(meta[code]?.formLabel || meta[code]?.listLabel || meta[code]?.title || code).trim()
-      if (text && text !== '0') out[`${prefix}${label}`] = text
+      if (text && text !== '0' && keepLabel(label)) out[`${prefix}${label}`.replace(/^Contato · /, '')] = text
     }
   }
   const fields: Record<string, string> = {}
@@ -119,7 +150,11 @@ export async function importCard(entity: 'deal' | 'lead', id: string): Promise<I
     const { result: l } = await call<any>('crm.lead.get', { id })
     if (!l) throw new BitrixError(`Lead ${id} não encontrado.`)
     dump(l, await fieldMeta('lead').catch(() => none), '', fields)
-    return { ref: `lead:${id}`, entity, title: l.TITLE ?? null, name: fullName(l) ?? l.TITLE ?? null, phone: phoneOf(l.PHONE), company: l.COMPANY_TITLE ?? null, fields }
+    const name = fullName(l) ?? l.TITLE ?? null
+    const phone = phoneOf(l.PHONE)
+    if (name && !fields['Nome']) fields['Nome'] = name
+    if (phone && !fields['Telefone']) fields['Telefone'] = `+${phone}`
+    return { ref: `lead:${id}`, entity, title: l.TITLE ?? null, name, phone: findPhone(l, await fieldMeta('lead').catch(() => ({}) as Record<string, any>)) ?? phone, company: l.COMPANY_TITLE ?? null, fields }
   }
   const { result: d } = await call<any>('crm.deal.get', { id })
   if (!d) throw new BitrixError(`Negócio ${id} não encontrado.`)
@@ -129,5 +164,10 @@ export async function importCard(entity: 'deal' | 'lead', id: string): Promise<I
     c = (await call<any>('crm.contact.get', { id: d.CONTACT_ID }).catch(() => ({ result: null }))).result
     if (c) dump(c, await fieldMeta('contact').catch(() => none), 'Contato · ', fields)
   }
-  return { ref: `deal:${id}`, entity, title: d.TITLE ?? null, name: c ? fullName(c) : null, phone: c ? phoneOf(c.PHONE) : null, company: c?.COMPANY_TITLE ?? fields['Empresa'] ?? null, fields }
+  const dmeta = await fieldMeta('deal').catch(() => ({}) as Record<string, any>)
+  const name = (c ? fullName(c) : null) ?? nameFrom(d, dmeta)
+  const phone = findPhone(d, dmeta, c)
+  if (name && !fields['Nome']) fields['Nome'] = name
+  if (phone && !fields['Telefone']) fields['Telefone'] = `+${phone}`
+  return { ref: `deal:${id}`, entity, title: d.TITLE ?? null, name, phone, company: c?.COMPANY_TITLE ?? null, fields }
 }

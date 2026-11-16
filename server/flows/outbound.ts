@@ -1,9 +1,11 @@
-import type { Instance } from '@shared/types'
+import { DEFAULT_MESSAGES, MANUAL_KINDS, fillMessage, type Instance } from '@shared/types'
+import { defaultOpening } from '../agent/opening'
 import { manualOf } from '../agent/prompt'
-import { createConversation, activeConversationForLead, addMessage, deleteConversation, getAgent, getInstance, getLead, hookInstanceIds, leadAgentId, listInstances, logEvent, operationSettings, pendingLeads, setLeadStatus, getConversation } from '../repo'
+import { createConversation, activeConversationForLead, addMessage, deleteConversation, getAgent, getInstance, getLead, hookInstanceIds, leadAgentId, listInstances, logEvent, operationSettings, pendingLeads, setLeadStatus, getConversation, patchConversation } from '../repo'
 import { errMsg, rand, sleep } from '../util'
 import * as wa from '../whatsapp/manager'
-import { confirmText, inBusinessHours, sendFixed } from './converse'
+import { hasLlm } from '../agent/llm'
+import { agentMessages, agentOpening, confirmText, inBusinessHours, manualOpening, sendFixed, sendFixedParts } from './converse'
 
 /*
  * Prospecção ativa. Os leads entram numa fila única e são contatados um a um, com intervalo aleatório (reduz risco
@@ -69,7 +71,10 @@ type Result = 'sent' | 'retry' | 'wait' | 'skipped' | 'error'
 async function contactLead(leadId: string): Promise<Result> {
   const lead = getLead(leadId)
   if (!lead || lead.status !== 'queued') return 'skipped'
-  if (activeConversationForLead(lead.id)) return 'skipped'
+  if (activeConversationForLead(lead.id)) {
+    logEvent('first_contact', `Nada enviado a ${lead.name ?? lead.phone}: já existe uma conversa ativa com este número (encerre-a ou exclua-a e inicie de novo).`, { level: 'warn' })
+    return 'skipped'
+  }
   if (!inBusinessHours()) return 'retry'
   const agentId = leadAgentId(lead.id) // agente pedido explicitamente na requisição (?agent=), se houve
   const allowed = hookInstanceIds(lead.id) // números escolhidos no webhook/funil/etapa de origem (vazio = qualquer)
@@ -102,7 +107,37 @@ async function contactLead(leadId: string): Promise<Result> {
     const conv = createConversation({ leadId: lead.id, instanceId: inst.id, jid: resolved.jid, lid: resolved.lid })
     addMessage({ conversationId: conv.id, direction: 'out', author: 'system', kind: 'other', text: `Prospecção iniciada pelo número "${inst.label}"${inst.phone ? ` (+${inst.phone})` : ''}.` })
     try {
-      await sendFixed(conv.id, confirmText(withCompany(getInstance(inst.id) ?? inst, manualOf(lead)?.company), lead.name))
+      const manual = manualOf(lead)
+      const used = withCompany(getInstance(inst.id) ?? inst, manual?.company)
+      const base = confirmText(used, lead.name)
+      // 1ª mensagem, por prioridade:
+      //  1. orientação de abertura escrita na prospecção manual → a IA escreve a mensagem (nunca é enviada literalmente);
+      //  2. instrução manual personalizada → a IA escreve a abertura (a instrução da equipe prevalece sobre o agente);
+      //  3. abertura PADRÃO (2 balões) quando há dados do processo (formulário, card ou webhook) e o agente não personalizou o texto;
+      //  4. só nome e telefone (ex.: webhook de saída do Bitrix) → a IA deduz a função pelo agente; senão o texto do agente.
+      const own = manual?.opening?.trim()
+      const customInstruction = !!manual && manual.instruction.trim() !== (MANUAL_KINDS.find((k) => k.value === manual.kind)?.instruction ?? '')
+      const agentTouched = agentMessages(used).confirm.trim() !== DEFAULT_MESSAGES.confirm
+      const std = !own && !customInstruction && !agentTouched ? defaultOpening(used, lead) : null
+      if (manual?.kind === 'sdr') patchConversation(conv.id, { stage: 'engaged' }) // SDR: sem confirmação de identidade obrigatória
+      if (manual?.confirm && manual.kind !== 'sdr') {
+        // a equipe pediu confirmação de identidade: vai o texto de confirmação do agente (Sim/Não) e a conversa fica em "confirmando";
+        // com o "Sim" o agente entra no assunto da prospecção
+        await sendFixed(conv.id, base)
+      } else if (std) {
+        await sendFixedParts(conv.id, std)
+        // a pergunta é "já tem conhecimento?" (não Sim/Não): o agente responde livremente desde a 1ª resposta
+        patchConversation(conv.id, { stage: 'engaged' })
+      } else {
+        if (!own && hasLlm() && (manual || !agentTouched)) logEvent('first_contact', `Escrevendo a abertura com a IA para ${lead.name ?? lead.phone}… (até 25 s)`)
+        // "Como abrir a conversa" (own) é uma ORIENTAÇÃO para a IA, nunca o texto enviado: a IA escreve a mensagem
+        const text = manual
+          ? await manualOpening(used, conv.id, base)
+          : agentTouched
+            ? base
+            : await agentOpening(used, conv.id, base)
+        await sendFixed(conv.id, text)
+      }
     } catch (e) {
       // nada foi enviado: remove a conversa e o lead pula para o próximo número
       if (!getConversation(conv.id)?.lastMessagePreview) deleteConversation(conv.id)

@@ -40,6 +40,7 @@ import type { ConversationDetail } from '@shared/types'
 import { api } from '@/lib/api'
 import { ago, dm, fullDay, hm, phoneFmt } from '@/lib/format'
 import { qk } from '@/lib/queries'
+import { Rich } from '../Rich'
 import { OutcomeBadge, ScoreBadge } from './common'
 
 export interface ConversationTimelineModalProps {
@@ -323,7 +324,7 @@ export function ConversationTimelineModal({ opened, onClose, conv }: Conversatio
                       className="absolute left-[15px] top-[30px] bottom-0 w-[2px]"
                       style={{
                         backgroundColor: isDone
-                          ? 'rgba(75, 122, 24, 0.85)'
+                          ? 'rgba(10, 143, 99, 0.85)'
                           : 'var(--mantine-color-dark-5)',
                         borderLeft: isDone ? undefined : '2px dashed var(--mantine-color-dark-4)',
                       }}
@@ -336,17 +337,17 @@ export function ConversationTimelineModal({ opened, onClose, conv }: Conversatio
                       className="relative z-10 flex h-8 w-8 flex-none items-center justify-center rounded-full transition-transform"
                       style={{
                         backgroundColor: isDone
-                          ? 'rgba(75, 122, 24, 1)'
+                          ? '#0A8F63'
                           : isActive
                             ? 'var(--mantine-color-dark-6)'
                             : 'var(--mantine-color-dark-7)',
                         border: isDone
-                          ? '2px solid rgba(75, 122, 24, 1)'
+                          ? '2px solid #0A8F63'
                           : isActive
-                            ? '2px solid rgba(75, 122, 24, 1)'
+                            ? '2px solid #0A8F63'
                             : '2px solid var(--mantine-color-dark-5)',
                         boxShadow: isActive
-                          ? '0 0 10px rgba(75, 122, 24, 0.45)'
+                          ? '0 0 10px rgba(10, 143, 99, 0.45)'
                           : isDone
                             ? '0 1px 3px rgba(0,0,0,0.3)'
                             : undefined,
@@ -355,7 +356,7 @@ export function ConversationTimelineModal({ opened, onClose, conv }: Conversatio
                       <Icon
                         size={15}
                         stroke={2}
-                        color={isDone ? '#ffffff' : isActive ? 'rgba(75, 122, 24, 1)' : 'var(--mantine-color-dark-3)'}
+                        color={isDone ? '#ffffff' : isActive ? '#0A8F63' : 'var(--mantine-color-dark-3)'}
                       />
                     </div>
 
@@ -365,7 +366,7 @@ export function ConversationTimelineModal({ opened, onClose, conv }: Conversatio
                         <Text
                           fw={600}
                           size="sm"
-                          c={isDone ? 'gray.1' : isActive ? 'rgba(75, 122, 24, 1)' : 'dimmed'}
+                          c={isDone ? 'gray.1' : isActive ? '#0A8F63' : 'dimmed'}
                         >
                           {step.title}
                         </Text>
@@ -507,9 +508,11 @@ export function ConversationTimelineModal({ opened, onClose, conv }: Conversatio
                   )}
                 </Group>
 
+                {conv.summary?.trim() ? (
+                  <Rich text={conv.summary.trim()} c="gray.2" />
+                ) : (
                 <Text size="sm" c="gray.2" lh={1.45} style={{ whiteSpace: 'pre-line' }}>
-                  {conv.summary?.trim() ||
-                    `O contato foi abordado pelo agente SDR via WhatsApp com a mensagem inicial de verificação. ${
+                  {`O contato foi abordado pelo agente SDR via WhatsApp com a mensagem inicial de verificação. ${
                       detailedAnalysis.firstInText
                         ? `O lead respondeu confirmando a identidade e expressando interesse. Ao longo do diálogo, foram trocadas ${detailedAnalysis.totalCount} mensagens.`
                         : 'O contato ainda não emitiu resposta no canal.'
@@ -519,6 +522,7 @@ export function ConversationTimelineModal({ opened, onClose, conv }: Conversatio
                         : 'Permanece em andamento na esteira de qualificação.'
                     }`}
                 </Text>
+                )}
               </Card>
 
               {/* Dados Jurídicos ou Informações do Lead */}

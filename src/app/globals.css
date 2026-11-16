@@ -81,8 +81,8 @@ button:disabled,
   height: 0;
   margin: 0;
   border-radius: 50%;
-  border: 1.5px solid var(--mantine-primary-color-filled, #4b7a18);
-  background: color-mix(in srgb, var(--mantine-primary-color-filled, #4b7a18) 35%, transparent);
+  border: 1.5px solid var(--mantine-primary-color-filled, #0A8F63);
+  background: color-mix(in srgb, var(--mantine-primary-color-filled, #0A8F63) 35%, transparent);
   transform: translate(-50%, -50%);
   pointer-events: none;
   animation: click-pulse 0.28s ease-out forwards;
@@ -139,6 +139,13 @@ button:disabled,
 .resize-handle[data-separator='active']::after,
 .resize-handle:focus-visible::after {
   background: var(--mantine-primary-color-filled);
+}
+
+.prospect-anim [data-panel] {
+  transition: flex-grow 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.prospect-anim:has([data-separator='active']) [data-panel] {
+  transition: none;
 }
 
 .scroll-thin {
@@ -214,15 +221,15 @@ button:disabled,
 }
 
 .mantine-Switch-input:checked + .mantine-Switch-track {
-  background-color: rgba(75, 122, 24, 1) !important;
-  border: 1px solid rgba(75, 122, 24, 1) !important;
+  background-color: #0A8F63 !important;
+  border: 1px solid #0A8F63 !important;
 }
 
 .mantine-Switch-thumb {
   border-radius: 3px !important;
   width: var(--switch-thumb-size) !important;
   height: var(--switch-thumb-size) !important;
-  background-color: #ffffff !important;
+  background-color: #F2EFE8 !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28) !important;
   inset-inline-start: var(--switch-thumb-start, 4px) !important;
   transition: inset-inline-start 160ms ease, background-color 160ms ease !important;
@@ -241,7 +248,7 @@ button:disabled,
   width: 44% !important;
   height: 44% !important;
   border-radius: 1.5px !important;
-  background-color: rgba(75, 122, 24, 1) !important;
+  background-color: #0A8F63 !important;
   transition: background-color 160ms ease !important;
 }
 

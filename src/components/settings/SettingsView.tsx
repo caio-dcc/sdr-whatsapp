@@ -1,11 +1,11 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, MultiSelect, NumberInput, PasswordInput, Select, SegmentedControl, Stack, Switch, Table, Tabs, Text, TextInput, Textarea, Title } from '@mantine/core'
+import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, MultiSelect, NumberInput, PasswordInput, Select, SegmentedControl, Stack, Switch, Table, Text, TextInput, Textarea, Title } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
+import { IconCash, IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CHAT_MODELS, PROVIDERS, type BitrixPipeline, type BitrixSettings, type BitrixUser, type LegalSettings, type OperationSettings, type Provider } from '@shared/types'
+import { CHAT_MODELS, PROVIDERS, type BitrixPipeline, type BitrixSettings, type PaymentSettings, type BitrixUser, type LegalSettings, type OperationSettings, type Provider } from '@shared/types'
 import { api } from '@/lib/api'
 import { Loading } from '@/components/Loading'
 import { dm, phoneFmt } from '@/lib/format'
@@ -155,7 +155,7 @@ function LlmTab() {
       <Section title="Chaves de API" desc="Ficam só no servidor (nunca voltam para o navegador). Também aceitamos OPENAI_API_KEY, ANTHROPIC_API_KEY e GEMINI_API_KEY no .env.">
         {PROVIDERS.map((p) => (
           <Group key={p.id} align="flex-end" wrap="nowrap">
-            <PasswordInput flex={1} label={`${p.label}${all.llm.hasKey[p.id] ? ` — configurada (${all.llm.keyHint[p.id]})` : ''}`} placeholder={p.keyHint} value={keys[p.id] ?? ''} onChange={(e) => setKeys((k) => ({ ...k, [p.id]: e.currentTarget.value }))} />
+            <PasswordInput flex={1} label={`${p.label}${all.llm.hasKey[p.id] ? ` — configurada (${all.llm.keyHint[p.id]})` : ''}`} placeholder={p.keyHint} value={keys[p.id] ?? ''} onChange={(e) => { const v = e.currentTarget.value; setKeys((k) => ({ ...k, [p.id]: v })) }} />
             <Button variant="light" onClick={() => saveKey(p.id)} disabled={!(keys[p.id] ?? '').trim()}>
               Salvar
             </Button>
@@ -180,6 +180,48 @@ function LlmTab() {
 
 /* ------------------------------ consulta jurídica ------------------------------ */
 
+function PaymentTab({ initial }: { initial: PaymentSettings }) {
+  const qc = useQueryClient()
+  const [s, setS] = useState(initial)
+  const [token, setToken] = useState('')
+  const save = async () => {
+    try {
+      await api('/settings/payment', { method: 'PUT', body: { provider: s.provider, urlTemplate: s.urlTemplate, maxAmount: s.maxAmount, ...(token.trim() ? { token: token.trim() } : {}) } })
+      setToken('')
+      await qc.invalidateQueries({ queryKey: qk.settings })
+      ok('Pagamento salvo.')
+    } catch (e) {
+      fail(e)
+    }
+  }
+  return (
+    <Stack>
+      <Alert color="blue" title="Como a cobrança gera o link">
+        <Text size="sm">
+          Na finalidade <b>Cobrança</b> (e na <b>Negociação</b>), quando o cliente concorda em pagar, o agente <b>gera o link de pagamento</b> e o envia na conversa. Ele só gera links com um <b>valor que está no card ou que foi combinado no chat</b>, e nunca acima do limite abaixo.
+        </Text>
+      </Alert>
+      <Section title="Provedor do link">
+        <SegmentedControl
+          value={s.provider}
+          onChange={(v) => setS((p) => ({ ...p, provider: v as PaymentSettings['provider'] }))}
+          data={[
+            { value: 'none', label: 'Desligado' },
+            { value: 'template', label: 'URL própria' },
+            { value: 'mercadopago', label: 'Mercado Pago' },
+          ]}
+        />
+        {s.provider === 'template' && <TextInput label="URL do link" description="Use {{valor}} (ex.: 1500.00), {{valor_centavos}}, {{descricao}}, {{referencia}}, {{nome}} e {{telefone}}. Serve para qualquer provedor que aceite o valor na URL." placeholder="https://pagamento.suaempresa.com.br/pagar?valor={{valor}}&ref={{referencia}}" value={s.urlTemplate} onChange={(e) => { const v = e.currentTarget.value; setS((p) => ({ ...p, urlTemplate: v })) }} />}
+        {s.provider === 'mercadopago' && <PasswordInput label={`Access Token${s.hasToken ? ' — configurado' : ''}`} description="Gera um link de Checkout Pro para cada cobrança." value={token} onChange={(e) => setToken(e.currentTarget.value)} />}
+        <NumberInput label="Valor máximo que o agente pode cobrar (R$)" description="0 = sem limite." min={0} value={s.maxAmount} onChange={(v) => setS((p) => ({ ...p, maxAmount: Number(v) || 0 }))} thousandSeparator="." decimalSeparator="," />
+      </Section>
+      <Group>
+        <Button onClick={save}>Salvar</Button>
+      </Group>
+    </Stack>
+  )
+}
+
 function LegalTab({ initial, hasToken }: { initial: LegalSettings; hasToken: boolean }) {
   const qc = useQueryClient()
   const [s, setS] = useState(initial)
@@ -203,10 +245,10 @@ function LegalTab({ initial, hasToken }: { initial: LegalSettings; hasToken: boo
         </Text>
       </Alert>
       <Section title="Datajud (CNJ)">
-        <TextInput label="Chave pública (APIKey)" description="Publicada em datajud-wiki.cnj.jus.br/api-publica/acesso (ou use DATAJUD_API_KEY no .env)" value={s.datajudKey} onChange={(e) => setS((p) => ({ ...p, datajudKey: e.currentTarget.value }))} />
+        <TextInput label="Chave pública (APIKey)" description="Publicada em datajud-wiki.cnj.jus.br/api-publica/acesso (ou use DATAJUD_API_KEY no .env)" value={s.datajudKey} onChange={(e) => { const v = e.currentTarget.value; setS((p) => ({ ...p, datajudKey: v })) }} />
       </Section>
       <Section title="Provedor privado por CPF (opcional)" desc="URL completa do endpoint; use {cpf} no lugar do CPF ou deixe que o parâmetro cpf seja acrescentado. O token vai como parâmetro token.">
-        <TextInput label="URL" placeholder="https://api.infosimples.com/api/v2/consultas/…" value={s.cpfLookupUrl} onChange={(e) => setS((p) => ({ ...p, cpfLookupUrl: e.currentTarget.value }))} />
+        <TextInput label="URL" placeholder="https://api.infosimples.com/api/v2/consultas/…" value={s.cpfLookupUrl} onChange={(e) => { const v = e.currentTarget.value; setS((p) => ({ ...p, cpfLookupUrl: v })) }} />
         <PasswordInput label={`Token${hasToken ? ' — configurado' : ''}`} value={token} onChange={(e) => setToken(e.currentTarget.value)} />
       </Section>
       <Group>
@@ -305,6 +347,7 @@ function LeadsTab({ webhook }: { webhook: string }) {
 export function SettingsView() {
   const { data: me } = useMe()
   const { data: all, error, isLoading } = useSettings(!!me?.admin)
+  const [tab, setTab] = useState('bitrix')
   if (me && !me.admin) return <Alert m="md" color="yellow">Somente administradores acessam as configurações.</Alert>
   return (
     <div className="scroll-thin h-full overflow-auto p-4">
@@ -313,30 +356,28 @@ export function SettingsView() {
         {isLoading && <Loading />}
         {error && <Alert color="red">{(error as Error).message}</Alert>}
         {all && (
-          <Tabs defaultValue="bitrix" keepMounted={false}>
-            <Tabs.List mb="md">
-              <Tabs.Tab data-tour="tab-bitrix" value="bitrix" leftSection={<IconBuildingBank size={16} />}>Bitrix24</Tabs.Tab>
-              <Tabs.Tab value="leads" leftSection={<IconUsersGroup size={16} />}>Leads</Tabs.Tab>
-              <Tabs.Tab value="operacao" leftSection={<IconClockHour4 size={16} />}>Operação</Tabs.Tab>
-              <Tabs.Tab value="ia" leftSection={<IconRobot size={16} />}>Modelos de IA</Tabs.Tab>
-              <Tabs.Tab value="juridico" leftSection={<IconScale size={16} />}>Consulta jurídica</Tabs.Tab>
-            </Tabs.List>
-            <Tabs.Panel value="bitrix">
-              <BitrixTab initial={all.bitrix} hooks={all.hooks} />
-            </Tabs.Panel>
-            <Tabs.Panel value="leads">
-              <LeadsTab webhook={all.leadWebhookUrl} />
-            </Tabs.Panel>
-            <Tabs.Panel value="operacao">
-              <OperationTab initial={all.operation} />
-            </Tabs.Panel>
-            <Tabs.Panel value="ia">
-              <LlmTab />
-            </Tabs.Panel>
-            <Tabs.Panel value="juridico">
-              <LegalTab initial={all.legal} hasToken={!!all.legal.cpfLookupHasToken} />
-            </Tabs.Panel>
-          </Tabs>
+          <Stack gap="md">
+            <SegmentedControl
+              fullWidth
+              size="md"
+              value={tab}
+              onChange={setTab}
+              data={[
+                { value: 'bitrix', label: <span data-tour="tab-bitrix" className="inline-flex items-center justify-center gap-2 px-2"><IconBuildingBank size={16} />Bitrix24</span> },
+                { value: 'leads', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconUsersGroup size={16} />Leads</span> },
+                { value: 'operacao', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconClockHour4 size={16} />Operação</span> },
+                { value: 'ia', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconRobot size={16} />Modelos de IA</span> },
+                { value: 'pagamento', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconCash size={16} />Pagamento</span> },
+                { value: 'juridico', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconScale size={16} />Consulta jurídica</span> },
+              ]}
+            />
+            {tab === 'bitrix' && <BitrixTab initial={all.bitrix} hooks={all.hooks} />}
+            {tab === 'leads' && <LeadsTab webhook={all.leadWebhookUrl} />}
+            {tab === 'operacao' && <OperationTab initial={all.operation} />}
+            {tab === 'ia' && <LlmTab />}
+            {tab === 'pagamento' && <PaymentTab initial={all.payment} />}
+            {tab === 'juridico' && <LegalTab initial={all.legal} hasToken={!!all.legal.cpfLookupHasToken} />}
+          </Stack>
         )}
       </Stack>
     </div>

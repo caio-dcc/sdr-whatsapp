@@ -131,4 +131,13 @@ describe('fluxo de prospecção (WhatsApp simulado)', () => {
     assert.equal(c.unanswered, 0)
     await waitFor(() => lastConv('5531911110004').needsHuman, 3000) // respond() dispara após a pausa; sem chave de IA marca humano
   })
+  it('prospecção manual com "confirmar identidade": 1ª mensagem é o Sim/Não e a conversa fica em confirmação', async () => {
+    const manual = { kind: 'cobranca', tone: 'cordial', company: '', instruction: 'x', confirm: true }
+    const { lead } = repo.createLead({ phone: '5531911110009', name: 'Caio', source: 'manual', data: { manual } })
+    const n = sent.length
+    enqueueLead(lead.id)
+    await waitFor(() => sent.length > n)
+    assert.match(sent[sent.length - 1].text, /Caio\?.*\*Sim\* ou \*Não\*/)
+    assert.equal(lastConv('5531911110009').stage, 'confirming')
+  })
 })

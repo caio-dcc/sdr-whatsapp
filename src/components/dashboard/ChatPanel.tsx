@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActionIcon, Alert, Badge, Button, Group, Menu, Stack, Text, Textarea, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconArrowRight, IconCalendarEvent, IconCheck, IconChevronDown, IconGitCommit, IconHandStop, IconPlayerPlay, IconRobot, IconSend, IconTrash, IconUser, IconX } from '@tabler/icons-react'
+import { IconArrowRight, IconCalendarEvent, IconCheck, IconSettings, IconGitCommit, IconHandStop, IconPlayerPlay, IconRobot, IconSend, IconTrash, IconUser, IconX } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationDetail, Message } from '@shared/types'
 import { api } from '@/lib/api'
@@ -14,6 +14,7 @@ import { useDeleteConversation } from './ConversationLists'
 import { ConversationTimelineModal } from './ConversationTimelineModal'
 import { Empty, OutcomeBadge, PanelShell, ScoreBadge } from './common'
 import { TraitBars } from './TraitBars'
+import { VoiceRecorder } from './VoiceRecorder'
 
 const toast = (e: unknown) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
 
@@ -28,6 +29,16 @@ function MediaView({ m }: { m: Message }) {
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt={m.media === 'sticker' ? 'Figurinha' : 'Imagem'} loading="lazy" onError={() => setFailed(true)} style={{ display: 'block', maxWidth: '100%', maxHeight: m.media === 'sticker' ? 130 : 260, borderRadius: 6 }} />
     </a>
+  )
+}
+/** formatação do WhatsApp: *negrito* e _itálico_ */
+function WaText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*[^*\n]+\*|_[^_\n]+_)/g).map((p, i) =>
+        p.length > 2 && p.startsWith('*') && p.endsWith('*') ? <b key={i}>{p.slice(1, -1)}</b> : p.length > 2 && p.startsWith('_') && p.endsWith('_') ? <i key={i}>{p.slice(1, -1)}</i> : <Fragment key={i}>{p}</Fragment>,
+      )}
+    </>
   )
 }
 const PLACEHOLDER = /^\((áudio|imagem|mensagem sem texto)/
@@ -56,7 +67,7 @@ function Bubble({ m, name, phone }: { m: Message; name: string | null; phone: st
         {m.media && <MediaView m={m} />}
         {m.text && !(m.media === 'sticker' || (m.direction === 'in' && PLACEHOLDER.test(m.text))) && (
           <Text size="sm" className="bubble" mt={m.media ? 4 : 0}>
-            {m.text}
+            <WaText text={m.text} />
           </Text>
         )}
         <Text size="calc(10px + 0.1rem)" c="gray.5" ta="right" mt={2}>
@@ -150,7 +161,7 @@ export function ChatPanel() {
             <Menu position="bottom-end" withinPortal>
               <Menu.Target>
                 <ActionIcon variant="subtle" size="sm" aria-label="Mais ações">
-                  <IconChevronDown size={14} />
+                  <IconSettings size={14} />
                 </ActionIcon>
               </Menu.Target>
               <Menu.Dropdown>
@@ -256,6 +267,13 @@ export function ChatPanel() {
                     e.preventDefault()
                     send()
                   }
+                }}
+              />
+              <VoiceRecorder
+                conversationId={conv.id}
+                onSent={async () => {
+                  await qc.invalidateQueries({ queryKey: qk.dashboard })
+                  await qc.invalidateQueries({ queryKey: qk.conversation(conv.id) })
                 }}
               />
               <Tooltip label="Enviar (Enter)">

@@ -26,6 +26,7 @@ export const MANUAL_KINDS = [
 ] as const
 export type ManualKind = (typeof MANUAL_KINDS)[number]['value']
 export const MANUAL_TONES = [
+  { value: 'conversacional', label: 'Conversacional e direto (padrão)' },
   { value: 'cordial', label: 'Cordial e profissional' },
   { value: 'amigavel', label: 'Amigável e leve' },
   { value: 'formal', label: 'Formal' },
@@ -39,6 +40,12 @@ export interface ManualProspect {
   tone: ManualTone
   company: string
   instruction: string
+  /** orientação para a IA sobre COMO abrir a conversa (opcional); a IA escreve a mensagem, o texto nunca é enviado literalmente */
+  opening?: string
+  /** abre com a confirmação de identidade ("Estou falando com fulano? Responda Sim ou Não") e só depois entra no assunto */
+  confirm?: boolean
+  /** dados da abertura padrão informados no formulário (empresa do processo, data da audiência, advogado responsável) */
+  vars?: Partial<Record<'empresa' | 'audiencia' | 'responsavel', string>>
 }
 
 export const DOC_SLOTS = [
@@ -58,6 +65,22 @@ export interface AgentDocMeta {
   createdAt: number
 }
 
+/** mensagens do agente que antes ficavam fixas no código: agora são editadas na interface (Agentes → Mensagens do agente) */
+export const DEFAULT_MESSAGES = {
+  confirm: 'Olá! Aqui é {{agente}}, da {{empresa}}. Estou falando com {{nome}}? Por favor, responda apenas *Sim* ou *Não*.',
+  reask: 'Para continuarmos, preciso só confirmar: o(a) senhor(a) é {{nome}}? Responda *Sim* ou *Não*, por favor.',
+  nudge: 'Olá, o(a) senhor(a) está aí?! Há um processo sobre o qual você precisa saber e estamos aqui para ajudar.',
+  afterConfirm: 'O cliente acabou de CONFIRMAR a identidade (respondeu "Sim"). Agradeça em uma frase, apresente-se brevemente e pergunte como pode ajudar, mencionando que a equipe pode orientar sobre processos judiciais.',
+}
+export type AgentMessages = typeof DEFAULT_MESSAGES
+/** campos que podem ser usados nos textos: {{agente}} {{empresa}} {{nome}} */
+export function fillMessage(tpl: string, v: { agente: string; empresa: string; nome: string }) {
+  let t = tpl
+  // sem empresa cadastrada, some também o ", da {{empresa}}"
+  if (!v.empresa.trim()) t = t.replace(/,?\s*d[aeo]s?\s+\{\{\s*empresa\s*\}\}/gi, '')
+  return t.replace(/\{\{\s*(agente|empresa|nome)\s*\}\}/gi, (_, k: string) => v[k.toLowerCase() as 'agente' | 'empresa' | 'nome'])
+}
+
 export interface AgentConfig {
   /** o agente atende este número? (desligado = só recebe e deixa para humanos) */
   enabled: boolean
@@ -69,6 +92,10 @@ export interface AgentConfig {
   /** responde por áudio (a mesma mensagem, em voz sintetizada) */
   tts: boolean
   ttsVoice: string
+  /** textos configuráveis (1ª mensagem, reconfirmação, 2ª mensagem e orientação após o "Sim") */
+  messages: AgentMessages
+  /** envia a reconfirmação quando a resposta à 1ª mensagem não é Sim/Não (desligada: a IA segue a conversa direto) */
+  reaskEnabled: boolean
 }
 
 /** agente SDR: identidade, instruções e documentos. Um agente atende vários números (conexões) */
@@ -83,6 +110,8 @@ export interface Agent {
   /** responde por áudio (voz sintetizada) em vez de texto, para acessibilidade */
   tts: boolean
   ttsVoice: string
+  messages: AgentMessages
+  reaskEnabled: boolean
   docCounts: [number, number, number]
   /** números (conexões) que este agente atende */
   instanceIds: string[]
@@ -132,7 +161,7 @@ export type ConvMode = 'agent' | 'human' | 'closed'
 /** confirming: esperando o "Sim/Não" da identidade · engaged: conversa em andamento · closing: confirmando fechamento de contrato */
 export type ConvStage = 'confirming' | 'engaged' | 'closing'
 export type Outcome = 'success' | 'failed'
-export type OutcomeKind = 'meeting' | 'contract' | 'no_response' | 'declined' | 'wrong_contact' | 'opt_out' | 'banned' | 'other'
+export type OutcomeKind = 'meeting' | 'contract' | 'no_response' | 'declined' | 'wrong_contact' | 'opt_out' | 'banned' | 'payment' | 'other'
 
 export const OUTCOME_KIND_LABEL: Record<OutcomeKind, string> = {
   meeting: 'Reunião marcada',
@@ -142,6 +171,7 @@ export const OUTCOME_KIND_LABEL: Record<OutcomeKind, string> = {
   wrong_contact: 'Contato errado',
   opt_out: 'Pediu para parar',
   banned: 'Número indisponível',
+  payment: 'Link de pagamento enviado',
   other: 'Outro',
 }
 
@@ -277,6 +307,38 @@ export interface BitrixDestination {
   sourceId: string
 }
 
+/** como a IA conduz TODOS os leads de um webhook (o mesmo que a Prospecção manual escolhe por contato) */
+export interface HookPlaybook {
+  kind: ManualKind
+  tone: ManualTone
+  /** instrução da equipe (vazia = a padrão da finalidade) */
+  instruction: string
+  /** orientação sobre COMO abrir a conversa (a IA escreve a mensagem; nunca é enviada literalmente) */
+  opening?: string
+}
+
+/** item da checagem de prontidão da prospecção automática */
+export interface ReadinessCheck {
+  id: string
+  level: 'ok' | 'warn' | 'error'
+  title: string
+  detail: string
+}
+
+/** resultado do teste de um webhook com um card real (nada é enviado ao cliente) */
+export interface HookTestResult {
+  ok: boolean
+  /** por que não prospectaria (etapa fora do filtro, sem telefone…) */
+  ignored?: string
+  phone?: string
+  name?: string | null
+  fields?: Record<string, string>
+  /** o que aconteceria com este lead agora */
+  verdict: string
+  /** números que poderiam atender agora */
+  numbersReady: number
+}
+
 /** informação do card (ou do contato) do Bitrix que a IA recebe para prospectar; `code` é o campo no Bitrix, `label` o nome mostrado ao agente */
 export interface CardField {
   code: string
@@ -308,6 +370,8 @@ export interface LeadHook {
   instanceIds: string[]
   /** informações do card que a IA recebe ao prospectar (aparecem para o agente como {{campo}}) */
   cardFields: CardField[]
+  /** finalidade, tom e instrução com que a IA conduz os leads deste webhook (null = SDR padrão do agente) */
+  playbook: HookPlaybook | null
   /** URL a colar no webhook de saída do Bitrix */
   url: string
 }
@@ -390,7 +454,19 @@ export interface LegalSettings {
   cpfLookupHasToken?: boolean
 }
 
+/** link de pagamento da cobrança */
+export interface PaymentSettings {
+  provider: 'none' | 'template' | 'mercadopago'
+  /** URL com {{valor}} {{descricao}} {{referencia}} {{nome}} {{telefone}} */
+  urlTemplate: string
+  /** valor máximo (R$) que o agente pode cobrar sozinho; 0 = sem limite */
+  maxAmount: number
+  /** token do provedor já cadastrado? (o token nunca volta para a tela) */
+  hasToken?: boolean
+}
+
 export interface AllSettings {
+  payment: PaymentSettings
   bitrix: BitrixSettings
   operation: OperationSettings
   llm: LlmSettingsView

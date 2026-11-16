@@ -1,5 +1,7 @@
 import { MANUAL_TONES, TRIAGE_LABEL, type Triage } from '@shared/types'
-import { complete, hasLlm } from '../agent/llm'
+import { cleanSummary, stripHeading } from '@shared/summary'
+import { z } from 'zod'
+import { complete, completeStructured, hasLlm } from '../agent/llm'
 import { getConversation, getLead, listMessages, logEvent, patchConversation } from '../repo'
 import { cardOf } from '../agent/prompt'
 import { clip, errMsg } from '../util'
@@ -25,9 +27,15 @@ export function guideAgent(convId: string, o: { text?: string; argument?: string
   const arg = o.argument ? ARGUMENTS[o.argument] : undefined
   const parts = [arg ? `Use este argumento: ${arg.prompt}` : '', o.text?.trim() ? `Comunique ao cliente o seguinte, que a equipe quer passar: ${clip(o.text.trim(), 1500)}` : ''].filter(Boolean)
   const instruction = `ORIENTAÇÃO DA EQUIPE (o cliente não a vê). Escreva a próxima mensagem ao cliente no tom "${tone}". ${parts.join(' ')} Reescreva com suas palavras, NÃO copie o texto da orientação literalmente, NÃO diga que recebeu uma orientação e continue coerente com a conversa.`
-  logEvent('guide', `Orientação da equipe ao agente${arg ? ` (argumento: ${arg.label})` : ''}.`, { conversationId: convId })
+  logEvent('guide', `Orientação da equipe ao agente${arg ? ` (argumento: ${arg.label})` : ''}${o.text?.trim() ? `: “${clip(o.text.trim(), 140)}”` : ''}.`, { conversationId: convId, data: { text: o.text, argument: o.argument, tone: o.tone } })
   return respond(convId, { instruction })
 }
+
+const ANALYSIS_SCHEMA = z.object({
+  situacao: z.string().describe('em que ponto está a conversa e o interesse do cliente (1-2 frases), sem repetir o título'),
+  objecoes: z.string().describe('dúvidas, resistência ou irritação, ou "nenhum até agora" (1-2 frases)'),
+  proximoPasso: z.string().describe('o que a equipe ou o agente deve fazer agora (1-2 frases)'),
+})
 
 const SYSTEM = `Você acompanha, para a equipe comercial, uma prospecção por WhatsApp feita por um SDR (IA). Escreva em português, em NO MÁXIMO 700 caracteres, com estes três títulos em negrito (asteriscos duplos), cada um seguido de 1-2 frases:
 **Situação** – em que ponto está a conversa e o interesse do cliente.
@@ -48,7 +56,10 @@ export async function analyzeConversation(convId: string): Promise<{ summary: st
   else if (hasLlm()) {
     try {
       const card = Object.entries(cardOf(lead)).map(([k, v]) => `${k}: ${clip(v, 120)}`).join('; ')
-      text = await complete(SYSTEM, `${card ? `Card: ${card}\n` : ''}Hostilidade ${t?.hostility ?? '?'}/10, entendimento ${t?.understanding ?? '?'}/10.\n\n${msgs.slice(-30).map((m) => `${m.direction === 'in' ? 'Cliente' : 'SDR'}: ${clip(m.text, 300)}`).join('\n')}`, { maxTokens: 400 })
+      const input = `${card ? `Card: ${card}\n` : ''}Hostilidade ${t?.hostility ?? '?'}/10, entendimento ${t?.understanding ?? '?'}/10.\n\n${msgs.slice(-30).map((m) => `${m.direction === 'in' ? 'Cliente' : 'SDR'}: ${clip(m.text, 300)}`).join('\n')}`
+      // saída estruturada (LangChain + zod); se o modelo não suportar, cai no texto livre
+      const st = await completeStructured(ANALYSIS_SCHEMA, SYSTEM, input, { maxTokens: 450 })
+      text = st ? `**Situação** – ${stripHeading(st.situacao)}\n**Objeções e riscos** – ${stripHeading(st.objecoes)}\n**Próximo passo** – ${stripHeading(st.proximoPasso)}` : cleanSummary(await complete(SYSTEM, input, { maxTokens: 400 }))
     } catch (e) {
       logEvent('analysis', `Análise por IA indisponível: ${errMsg(e)}`, { conversationId: convId, level: 'warn' })
     }

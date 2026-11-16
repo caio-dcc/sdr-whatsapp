@@ -90,6 +90,8 @@ export function ConvBadges({ c }: { c: Conversation }) {
 }
 
 export function OutcomeBadge({ c }: { c: Conversation }) {
+  // conversa ainda aberta (sem desfecho): não é falha
+  if (!c.outcome) return <Badge size="xs" color="blue" variant="light">Em andamento</Badge>
   const ok = c.outcome === 'success'
   return (
     <Badge size="xs" color={ok ? 'teal' : 'red'}>

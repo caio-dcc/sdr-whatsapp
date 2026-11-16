@@ -1,31 +1,12 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Group, Panel, Separator, useDefaultLayout, type LayoutStorage } from 'react-resizable-panels'
+import { Group, Panel, useDefaultLayout } from 'react-resizable-panels'
+import { Handle, panelStorage as storage } from '@/lib/panelStorage'
 import { Loading } from '@/components/Loading'
 import { ChatPanel } from './ChatPanel'
 import { FinishedPanel, RunningPanel } from './ConversationLists'
 import { InstancesPanel } from './InstancesPanel'
-
-/** guardado no navegador; falha em silêncio (modo privado / SSR) */
-const storage: LayoutStorage = {
-  getItem: (k) => {
-    try {
-      return localStorage.getItem(k)
-    } catch {
-      return null
-    }
-  },
-  setItem: (k, v) => {
-    try {
-      localStorage.setItem(k, v)
-    } catch {
-      /* sem armazenamento */
-    }
-  },
-}
-
-const Handle = ({ dir }: { dir: 'row' | 'col' }) => <Separator className={`resize-handle resize-handle--${dir}`} />
 
 /*
  * Quatro quadrantes redimensionáveis (arraste as alças; os tamanhos ficam salvos):

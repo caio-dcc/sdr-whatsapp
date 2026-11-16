@@ -40,6 +40,7 @@ const LEAD_STATUS: Record<OutcomeKind, 'won' | 'lost' | 'opted_out' | 'invalid'>
   wrong_contact: 'invalid',
   opt_out: 'opted_out',
   banned: 'lost',
+  payment: 'won',
   other: 'lost',
 }
 
@@ -69,9 +70,10 @@ async function deliverToBitrix(convId: string, kind: OutcomeKind, note: string) 
   const summary = await summarize(convId)
   const priority = kind === 'contract'
   const assignee = meeting?.assigneeId ? sellers().find((s) => s.id === meeting.assigneeId) : undefined
-  const title = `${priority ? '[PRIORIDADE] Fechamento' : 'Reunião'} — ${lead.name ?? lead.phone} (WhatsApp SDR)`
+  const payment = kind === 'payment'
+  const title = `${payment ? 'Cobrança' : priority ? '[PRIORIDADE] Fechamento' : 'Reunião'} — ${lead.name ?? lead.phone} (WhatsApp SDR)`
   const comments = [
-    priority ? 'O cliente confirmou que quer FECHAR CONTRATO. Atender com prioridade.' : `Reunião agendada: ${meeting ? fmtBr(meeting.startTs) : 'a definir'}.`,
+    payment ? 'O cliente recebeu o link de pagamento.' : priority ? 'O cliente confirmou que quer FECHAR CONTRATO. Atender com prioridade.' : `Reunião agendada: ${meeting ? fmtBr(meeting.startTs) : 'a definir'}.`,
     `Telefone: +${lead.phone}`,
     lead.cpf ? 'CPF informado pelo cliente (consulte o cadastro).' : '',
     note ? `Observação: ${note}` : '',
@@ -84,9 +86,15 @@ async function deliverToBitrix(convId: string, kind: OutcomeKind, note: string) 
 
   let created: { id: string; entity: 'deal' | 'lead' } | null = null
   try {
-    created = await createSuccessItem({ title, name: lead.name, phone: lead.phone, comments, assignedUserId: assignee?.bitrixUserId, dest: destinationForLead(lead.id) })
-    patchLead(lead.id, { bitrixId: `${created.entity}:${created.id}` })
-    addMessage({ conversationId: convId, direction: 'out', author: 'system', kind: 'other', text: `Enviado ao Bitrix como ${created.entity === 'deal' ? 'negócio' : 'lead'} #${created.id}.` })
+    // o agente pode já ter criado o card durante a conversa (ferramenta criar_card_bitrix): então só complementa
+    const prior = /^(deal|lead):(\d+)$/.exec(String((lead.data as { cardCreated?: unknown }).cardCreated ?? ''))
+    if (prior) {
+      created = { entity: prior[1] as 'deal' | 'lead', id: prior[2] }
+    } else {
+      created = await createSuccessItem({ title, name: lead.name, phone: lead.phone, comments, assignedUserId: assignee?.bitrixUserId, dest: destinationForLead(lead.id) })
+      patchLead(lead.id, { bitrixId: `${created.entity}:${created.id}`, data: { cardCreated: `${created.entity}:${created.id}` } })
+      addMessage({ conversationId: convId, direction: 'out', author: 'system', kind: 'other', text: `Enviado ao Bitrix como ${created.entity === 'deal' ? 'negócio' : 'lead'} #${created.id}.` })
+    }
     await addTimelineNote(created.entity, created.id, `Resumo do SDR (WhatsApp):\n${summary}`).catch(() => undefined)
   } catch (e) {
     addMessage({ conversationId: convId, direction: 'out', author: 'system', kind: 'other', text: `Não foi possível criar o item no Bitrix: ${errMsg(e)}` })

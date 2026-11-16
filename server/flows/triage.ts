@@ -1,5 +1,6 @@
 import type { Message, Triage } from '@shared/types'
-import { complete, hasLlm } from '../agent/llm'
+import { z } from 'zod'
+import { complete, completeStructured, hasLlm } from '../agent/llm'
 import { getConversation, listMessages, logEvent, meetingForConversation, patchConversation } from '../repo'
 import { clip, errMsg, fold } from '../util'
 
@@ -73,6 +74,12 @@ function parseAi(text: string): { hostility: number; understanding: number; tria
   }
 }
 
+const TRIAGE_SCHEMA = z.object({
+  hostilidade: z.number().min(0).max(10).describe('0 = cordial, 10 = agressivo'),
+  entendimento: z.number().min(0).max(10).describe('0 = não entendeu o assunto, 10 = entendeu bem'),
+  triagem: z.enum(['agendou', 'recusou', 'interessado', 'indefinido']),
+})
+
 const SYSTEM = `Você avalia uma conversa de prospecção por WhatsApp entre um SDR (IA) e um cliente. Responda SOMENTE um JSON, sem texto extra:
 {"hostilidade": 0-10, "entendimento": 0-10, "triagem": "agendou" | "recusou" | "interessado" | "indefinido"}
 - hostilidade: 0 = cordial, 10 = agressivo/ofensivo (xingamentos, ameaça de denunciar/bloquear).
@@ -93,7 +100,10 @@ export async function assessConversation(convId: string): Promise<void> {
     let triage: Triage = hostility >= 7 ? 'declined' : conv.stage === 'closing' || (understanding >= 7 && leadTexts.length >= 3) ? 'interested' : 'undecided'
     if (hasLlm()) {
       try {
-        const ai = parseAi(await complete(SYSTEM, msgs.slice(-24).map((m) => `${m.direction === 'in' ? 'Cliente' : 'SDR'}: ${clip(m.text, 400)}`).join('\n'), { maxTokens: 80 }))
+        const transcript = msgs.slice(-24).map((m) => `${m.direction === 'in' ? 'Cliente' : 'SDR'}: ${clip(m.text, 400)}`).join('\n')
+        // 1º: saída estruturada (LangChain + zod); 2º: JSON em texto, como antes
+        const st = await completeStructured(TRIAGE_SCHEMA, SYSTEM, transcript, { maxTokens: 120 })
+        const ai = st ? { hostility: clamp(st.hostilidade), understanding: clamp(st.entendimento), triage: TRIAGE_WORD[st.triagem] } : parseAi(await complete(SYSTEM, transcript, { maxTokens: 80 }))
         if (ai) ({ hostility, understanding, triage } = ai)
       } catch (e) {
         logEvent('triage', `Triagem por IA indisponível, usando regras: ${errMsg(e)}`, { conversationId: convId, level: 'warn' })

@@ -1,10 +1,12 @@
-import { addMessage, convRaw, createConversation, createLead, findConversation, getConversation, getInstance, leadByPhone, listInstances, listMessages, logEvent, messageExists, operationSettings, patchConversation, setLeadStatus } from '../repo'
+import { MANUAL_KINDS, type Instance } from '@shared/types'
+import { addMessage, convRaw, createConversation, createLead, findConversation, getConversation, getInstance, getLead, leadByPhone, listInstances, listMessages, logEvent, messageExists, operationSettings, patchConversation, setLeadStatus } from '../repo'
 import { digits, normalizePhone } from '../util'
 import * as wa from '../whatsapp/manager'
 import { fileOf } from '../whatsapp/media'
 import type { Incoming } from '../whatsapp/manager'
+import { manualOf } from '../agent/prompt'
 import { classifyReply } from './classify'
-import { confirmText, reAskText, respond, sendFixed } from './converse'
+import { agentMessages, confirmText, reAskText, respond, sendFixed } from './converse'
 import { finishConversation } from './outcome'
 import { scheduleAssess, touchReplyTime } from './triage'
 
@@ -58,10 +60,26 @@ export async function onIncoming(m: Incoming) {
   if (conv.mode === 'human') return // só registra; o atendente responde pela interface
   if (!inst.agent.enabled) return
 
+  const lead = getLead(conv.leadId)
+  // SDR manual: não há confirmação de identidade obrigatória; qualquer resposta já segue a conversa
+  if (conv.stage === 'confirming' && lead && manualOf(lead)?.kind === 'sdr') {
+    patchConversation(conv.id, { stage: 'engaged' })
+    conv.stage = 'engaged'
+  }
+  // prospecção manual com instrução PERSONALIZADA da equipe: a instrução vale já na 1ª resposta do cliente,
+  // então não há reconfirmação com texto fixo (que ignoraria a instrução); a IA responde seguindo a ordem
+  const man = lead ? manualOf(lead) : null
+  if (conv.stage === 'confirming' && man && man.instruction.trim() !== (MANUAL_KINDS.find((k) => k.value === man.kind)?.instruction ?? '')) {
+    const v0 = m.text ? await classifyReply(m.text, 'confirming', lastAgentText(conv.id)) : 'neutral'
+    if (v0 !== 'wrong' && v0 !== 'stop') {
+      patchConversation(conv.id, { stage: 'engaged' })
+      conv.stage = 'engaged'
+    }
+  }
   const stage = conv.stage
   if (m.kind !== 'text' && m.kind !== 'other' && !m.text) {
     // áudio/imagem sem texto: sem como avaliar; segue como mensagem neutra
-    if (stage === 'confirming') return void (await sendFixed(conv.id, reAskText(conv.leadName)))
+    if (stage === 'confirming') return void (await reaskOrContinue(conv.id, inst, conv.leadName))
   }
   const verdict = m.text ? await classifyReply(m.text, stage, lastAgentText(conv.id)) : 'neutral'
 
@@ -71,12 +89,19 @@ export async function onIncoming(m: Incoming) {
   if (stage === 'confirming') {
     if (verdict === 'yes') {
       patchConversation(conv.id, { stage: 'engaged' })
-      return schedule(conv.id, 'O cliente acabou de CONFIRMAR a identidade (respondeu "Sim"). Agradeça em uma frase, apresente-se brevemente e pergunte como pode ajudar, mencionando que a equipe pode orientar sobre processos judiciais.')
+      const manual = lead ? manualOf(lead) : null
+      return schedule(
+        conv.id,
+        manual
+          ? `O cliente acabou de CONFIRMAR a identidade (respondeu "Sim"). Agradeça em uma frase e já entre no assunto da prospecção manual (finalidade: ${manual.kind}), seguindo a instrução da equipe e o tom definido. Não use a abordagem padrão de SDR nem fale de processos judiciais se isso não fizer parte da instrução.`
+          : agentMessages(inst).afterConfirm,
+      )
     }
     // não entendeu a resposta: pede o Sim/Não de novo (no máximo 2 vezes)
     const asked = listMessages(conv.id, 40).filter((x) => x.direction === 'out' && x.author === 'agent').length
     if (asked >= 3) return void (await finishConversation(conv.id, 'failed', 'other', 'Não confirmou a identidade (Sim/Não)'))
-    return void (await sendFixed(conv.id, asked === 0 ? confirmText(inst, conv.leadName) : reAskText(conv.leadName)))
+    if (asked === 0) return void (await sendFixed(conv.id, confirmText(inst, conv.leadName)))
+    return void (await reaskOrContinue(conv.id, inst, conv.leadName))
   }
 
   if (HUMAN_RE.test(m.text)) {
@@ -87,9 +112,20 @@ export async function onIncoming(m: Incoming) {
   schedule(conv.id)
 }
 
+/** resposta que não é Sim/Não: reconfirma (se o agente tem isso ligado) ou segue a conversa direto, sem insistir */
+async function reaskOrContinue(convId: string, inst: Instance, leadName: string | null) {
+  if (inst.agent.reaskEnabled !== false) return sendFixed(convId, reAskText(inst, leadName))
+  patchConversation(convId, { stage: 'engaged' })
+  schedule(convId)
+}
+
 function schedule(convId: string, instruction?: string) {
   clearTimeout(timers.get(convId))
-  const wait = instruction ? 0 : Math.max(0, operationSettings().debounceSeconds) * 1000
+  // prospecção manual (equipe olhando ao vivo): junta mensagens por no máximo 2 s
+  const c = getConversation(convId)
+  const l = c && getLead(c.leadId)
+  const debounce = l && manualOf(l) ? Math.min(2, operationSettings().debounceSeconds) : operationSettings().debounceSeconds
+  const wait = instruction ? 0 : Math.max(0, debounce) * 1000
   timers.set(
     convId,
     setTimeout(() => {

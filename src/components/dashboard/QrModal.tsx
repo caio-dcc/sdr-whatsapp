@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Alert, Button, Center, Group, Image, Loader, Modal, Stack, Tabs, Text, TextInput } from '@mantine/core'
+import { Alert, Button, Center, Group, Image, Loader, Modal, SegmentedControl, Stack, Text, TextInput } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { IconCheck } from '@tabler/icons-react'
 import { api } from '@/lib/api'
@@ -13,6 +13,7 @@ export function QrModal({ instanceId, onClose }: { instanceId: string | null; on
   const { data: inst } = useDashboard((d) => d.instances.find((i) => i.id === instanceId))
   const [phone, setPhone] = useState('')
   const [busy, setBusy] = useState(false)
+  const [tab, setTab] = useState('qr')
 
   // conectou: fecha sozinho
   useEffect(() => {
@@ -41,12 +42,9 @@ export function QrModal({ instanceId, onClose }: { instanceId: string | null; on
   return (
     <Modal opened={!!instanceId} onClose={onClose} title={`Vincular ${inst?.label ?? ''}`} centered size="sm">
       {inst && (
-        <Tabs defaultValue="qr">
-          <Tabs.List mb="sm">
-            <Tabs.Tab value="qr">QR code</Tabs.Tab>
-            <Tabs.Tab value="code">Código de pareamento</Tabs.Tab>
-          </Tabs.List>
-          <Tabs.Panel value="qr">
+        <Stack gap="md">
+          <SegmentedControl fullWidth value={tab} onChange={setTab} data={[{ value: 'qr', label: 'QR code' }, { value: 'code', label: 'Código de pareamento' }]} />
+          {tab === 'qr' && (
             <Stack align="center" gap="xs">
               <StatusBadge status={inst.status} />
               {inst.qr ? (
@@ -59,8 +57,8 @@ export function QrModal({ instanceId, onClose }: { instanceId: string | null; on
               </Text>
               {inst.lastError && inst.status !== 'connecting' && inst.status !== 'qr' && <Alert color="orange" p="xs"><Text size="xs">{inst.lastError}</Text></Alert>}
             </Stack>
-          </Tabs.Panel>
-          <Tabs.Panel value="code">
+          )}
+          {tab === 'code' && (
             <Stack gap="xs">
               <Text size="xs" c="dimmed">
                 Informe o número com DDI e DDD. No celular: Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone.
@@ -79,8 +77,8 @@ export function QrModal({ instanceId, onClose }: { instanceId: string | null; on
                 </Alert>
               )}
             </Stack>
-          </Tabs.Panel>
-        </Tabs>
+          )}
+        </Stack>
       )}
     </Modal>
   )

@@ -1,7 +1,8 @@
-import { dueConversations, getConversation, logEvent, patchConversation, unansweredByAgent } from '../repo'
+import { manualOf } from '../agent/prompt'
+import { dueConversations, getConversation, getInstance, getLead, logEvent, patchConversation, unansweredByAgent } from '../repo'
 import { run } from '../db'
 import { errMsg } from '../util'
-import { inBusinessHours, NUDGE_TEXT, respond, sendFixed } from './converse'
+import { inBusinessHours, nudgeText, respond, sendFixed } from './converse'
 import { sweepOrphans } from './fallback'
 import { pickupPending } from './outbound'
 import { finishConversation } from './outcome'
@@ -30,12 +31,15 @@ export async function tick() {
         continue
       }
       if (conv.unanswered === 1) {
+        const lead = getLead(conv.leadId)
         if (!inBusinessHours()) {
           patchConversation(id, { nextActionAt: Date.now() + 30 * 60_000 })
           continue
         }
         try {
-          await sendFixed(id, NUDGE_TEXT) // arma a desistência (unanswered = 2)
+          const inst = conv.instanceId ? getInstance(conv.instanceId) : undefined
+          if (!inst) throw new Error('número da conversa não encontrado')
+          await sendFixed(id, nudgeText(inst, lead?.name ?? null)) // arma a desistência (unanswered = 2)
           logEvent('nudge', 'Segunda mensagem enviada (cliente sem resposta).', { conversationId: id })
         } catch (e) {
           patchConversation(id, { nextActionAt: Date.now() + 10 * 60_000 })

@@ -24,6 +24,8 @@ ENV NODE_ENV=production \
     DATA_DIR=/data
 WORKDIR /app
 # tsx e concurrently (usados por `npm start`) são devDependencies: mantemos o node_modules completo
+# ffmpeg: converte o áudio gravado no navegador para mensagem de voz do WhatsApp (ogg/opus)
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=node:node /app ./
 RUN mkdir -p /data && chown node:node /data
 USER node

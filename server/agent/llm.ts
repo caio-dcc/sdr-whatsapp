@@ -3,6 +3,7 @@ import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
 import { ChatOpenAI } from '@langchain/openai'
 import { HumanMessage, SystemMessage, type AIMessage } from '@langchain/core/messages'
 import type { Provider } from '@shared/types'
+import type { ZodType } from 'zod'
 import { getSecret, llmSettings } from '../repo'
 
 const ENV_KEYS: Record<Provider, string> = { openai: 'OPENAI_API_KEY', gemini: 'GEMINI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' }
@@ -13,16 +14,17 @@ export const apiKeyFor = (p: Provider) => getSecret(`llm:${p}`) || process.env[E
 /** modelos de raciocínio não aceitam temperature */
 const reasoning = (model: string) => /^(o\d|gpt-5)/.test(model)
 
-export function createModel(o: { temperature?: number; maxTokens?: number; timeoutMs?: number } = {}) {
+export function createModel(o: { temperature?: number; maxTokens?: number; timeoutMs?: number; provider?: Provider; effort?: 'minimal' | 'low' } = {}) {
   const s = llmSettings()
-  const provider = s.provider
+  const provider = o.provider ?? s.provider
   const model = s.models[provider]
   const apiKey = apiKeyFor(provider)
   if (!apiKey) throw new Error(`Sem chave de API para ${provider}. Cadastre em Configurações → Modelos de IA.`)
   const temperature = o.temperature ?? 0.4
   const maxTokens = o.maxTokens ?? 600
   const timeout = o.timeoutMs ?? 40_000
-  if (provider === 'openai') return new ChatOpenAI({ model, apiKey, maxRetries: 1, timeout, ...(reasoning(model) ? {} : { temperature, maxTokens }) })
+  // modelos de raciocínio (gpt-5, o-series) "pensam" por muito tempo por padrão: aqui o esforço é o mínimo, pois a conversa é curta e precisa de resposta rápida
+  if (provider === 'openai') return new ChatOpenAI({ model, apiKey, maxRetries: 1, timeout, ...(reasoning(model) ? { reasoning: { effort: /^gpt-5/.test(model) ? (o.effort ?? 'minimal') : 'low' } } : { temperature, maxTokens }) })
   if (provider === 'anthropic') return new ChatAnthropic({ model, apiKey, maxRetries: 1, temperature, maxTokens: Math.max(maxTokens, 256) })
   return new ChatGoogleGenerativeAI({ model, apiKey, maxRetries: 1, temperature, maxOutputTokens: Math.max(maxTokens, 256) })
 }
@@ -38,11 +40,62 @@ export function textOf(content: AIMessage['content']): string {
     .join('')
 }
 
-/** chamada simples (classificação, resumo): sem ferramentas */
-export async function complete(system: string, user: string, o: { maxTokens?: number } = {}) {
-  const model = createModel({ temperature: 0, maxTokens: o.maxTokens ?? 200, timeoutMs: 25_000 })
-  const res = await model.invoke([new SystemMessage(system), new HumanMessage(user)], { signal: AbortSignal.timeout(25_000) })
-  return textOf(res.content).trim()
+/* ------------------------------ confiabilidade: limite de concorrência e provedor reserva ------------------------------ */
+
+/** no máximo N chamadas à IA ao mesmo tempo (rajadas de leads/mensagens não estouram o limite do provedor) */
+const MAX_CONCURRENT = 6
+let active = 0
+const waiters: (() => void)[] = []
+export async function slot<T>(fn: () => Promise<T>): Promise<T> {
+  if (active >= MAX_CONCURRENT) await new Promise<void>((r) => waiters.push(r))
+  active++
+  try {
+    return await fn()
+  } finally {
+    active--
+    waiters.shift()?.()
+  }
+}
+
+/** outros provedores com chave cadastrada: se o principal falhar (cota, limite, instabilidade), a chamada tenta o próximo */
+export const fallbackProviders = (): Provider[] => (['openai', 'anthropic', 'gemini'] as Provider[]).filter((p) => p !== llmSettings().provider && !!apiKeyFor(p))
+
+/** monta o modelo principal e, se houver, os de reserva (LangChain withFallbacks); `wrap` aplica algo a cada um (bindTools, structured output) */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function modelWithFallbacks(o: Parameters<typeof createModel>[0], wrap: (m: any) => any = (m) => m): any {
+  const primary = wrap(createModel(o))
+  const extras = fallbackProviders().flatMap((provider) => {
+    try {
+      return [wrap(createModel({ ...o, provider }))]
+    } catch {
+      return []
+    }
+  })
+  return extras.length ? primary.withFallbacks({ fallbacks: extras }) : primary
+}
+
+/** chamada simples (classificação, resumo, abertura): sem ferramentas. `temperature` > 0 varia o texto (aberturas não ficam idênticas) */
+export async function complete(system: string, user: string, o: { maxTokens?: number; timeoutMs?: number; temperature?: number; effort?: 'minimal' | 'low' } = {}) {
+  const ms = o.timeoutMs ?? 25_000
+  const model = modelWithFallbacks({ temperature: o.temperature ?? 0, maxTokens: o.maxTokens ?? 200, timeoutMs: ms, effort: o.effort })
+  const res = await slot(() => model.invoke([new SystemMessage(system), new HumanMessage(user)], { signal: AbortSignal.timeout(ms) }))
+  return textOf((res as AIMessage).content).trim()
+}
+
+/**
+ * Saída estruturada (LangChain withStructuredOutput + zod): o modelo devolve o objeto no formato do schema, sem "parsear" texto.
+ * Devolve null se o provedor/modelo não suportar ou falhar; quem chama usa o plano B.
+ */
+export async function completeStructured<T>(schema: ZodType<T>, system: string, user: string, o: { maxTokens?: number; timeoutMs?: number } = {}): Promise<T | null> {
+  const ms = o.timeoutMs ?? 25_000
+  try {
+    const model = modelWithFallbacks({ temperature: 0, maxTokens: o.maxTokens ?? 300, timeoutMs: ms }, (m) => m.withStructuredOutput(schema, { name: 'resultado' }))
+    const out = await slot(() => model.invoke([new SystemMessage(system), new HumanMessage(user)], { signal: AbortSignal.timeout(ms) }))
+    const parsed = schema.safeParse(out)
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
 }
 
 export function friendlyError(e: unknown) {

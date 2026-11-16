@@ -49,13 +49,28 @@ describe('agentes e números', () => {
     assert.ok(pickInstance([], null)) // sem agente definido: qualquer número
   })
 
-  it('número desligado ou sem agente não é usado', () => {
+  it('número com o agente desligado não é usado', () => {
     repo.patchInstance(n3.id, { agent: { enabled: false } })
     assert.equal(pickInstance([], bia.id), null)
     repo.patchInstance(n3.id, { agent: { enabled: true } })
-    repo.patchInstance(n2.id, { agentId: null })
-    assert.equal(repo.getInstance(n2.id)!.agent.enabled, false)
-    assert.deepEqual([pickInstance([n1.id], ana.id)], [null])
+  })
+
+  it('todo número tem agente: não dá para tirar, só trocar; órfãos são corrigidos', async () => {
+    // pedido sem agente (ou com agente inexistente) mantém o agente atual
+    repo.patchInstance(n2.id, { agentId: undefined, label: 'Número 2' })
+    assert.equal(repo.getInstance(n2.id)!.agentId, ana.id)
+    repo.patchInstance(n2.id, { agentId: 'nao-existe' })
+    assert.equal(repo.getInstance(n2.id)!.agentId, ana.id)
+    // trocar para outro agente vale
+    repo.patchInstance(n2.id, { agentId: bia.id })
+    assert.equal(repo.getInstance(n2.id)!.agentId, bia.id)
+    repo.patchInstance(n2.id, { agentId: ana.id })
+    // banco com número sem agente: volta a ter agente
+    const { run } = await import('./db')
+    run('UPDATE instances SET agent_id = NULL WHERE id = ?', n2.id)
+    assert.equal(repo.ensureInstanceAgents(), 1)
+    assert.ok(repo.getInstance(n2.id)!.agentId)
+    assert.equal(repo.ensureInstanceAgents(), 0)
     repo.patchInstance(n2.id, { agentId: ana.id })
   })
 
@@ -119,7 +134,7 @@ describe('agentes e números', () => {
   it('excluir agente solta os leads que apontavam para ele', () => {
     const lead = repo.createLead({ phone: '5511966665555', source: 'webhook' }).lead
     repo.setLeadAgent(lead.id, bia.id)
-    repo.patchInstance(n3.id, { agentId: null })
+    repo.patchInstance(n3.id, { agentId: ana.id }) // um agente só é excluído sem números
     repo.deleteAgent(bia.id)
     assert.equal(repo.getAgent(bia.id), undefined)
     assert.equal(repo.leadAgentId(lead.id), null)

@@ -40,6 +40,9 @@ const bitrixCalls: string[] = []
 const bitrixDb: Record<string, Record<string, any>> = {
   'crm.lead.get:5': { ID: '5', TITLE: 'Lead LP Marlene', NAME: 'Maria', LAST_NAME: 'Souza', STATUS_ID: 'NEW', PHONE: [{ VALUE: '(31) 3333-4444', VALUE_TYPE: 'WORK' }, { VALUE: '+55 31 99999-1234', VALUE_TYPE: 'MOBILE' }] },
   'crm.lead.get:6': { ID: '6', TITLE: 'Lead fora da etapa', NAME: 'Pedro', STATUS_ID: 'JUNK', PHONE: [{ VALUE: '31988880000', VALUE_TYPE: 'MOBILE' }] },
+  // negócio de landing page: SEM contato vinculado; o telefone está num campo do card ("número correto")
+  'crm.deal.get:30': { ID: '30', TITLE: 'LP da Marlene - Kaio', STAGE_ID: 'C2:NEW', UF_CRM_NUM: '(21) 97402-6883', UF_CRM_TOTAL: '40000' },
+  'crm.deal.fields:null': { UF_CRM_NUM: { title: 'UF_CRM_NUM', formLabel: '[S] NUMERO CORRETO DO CLIENTE', type: 'string' }, UF_CRM_TOTAL: { title: 'UF_CRM_TOTAL', formLabel: 'Total', type: 'string' } },
   'crm.lead.get:7': { ID: '7', TITLE: 'Lead sem telefone', NAME: 'Ana', STATUS_ID: 'NEW', PHONE: [] },
 }
 globalThis.fetch = (async (url: any, init?: any) => {
@@ -202,5 +205,44 @@ describe('E2E: webhook → fila → WhatsApp → resposta', () => {
     const { pickupPending } = await import('./flows/outbound')
     pickupPending()
     await waitFor(() => sent.some((s) => s.jid.startsWith('5531955554444')))
+  })
+})
+
+describe('E2E: prospecção automática quando o card cai na etapa', () => {
+  it('negócio sem contato: acha o telefone no campo "número correto", usa o contato do histórico do WhatsApp e aplica a finalidade do webhook', async () => {
+    // o mesmo telefone já existia como contato importado do histórico (conversa "humana" importada)
+    repo.importChats(instanceId, [{ jids: ['5521974026883@s.whatsapp.net'], lid: null, name: 'Kaio', messages: [{ waId: 'imp1', fromMe: false, kind: 'text', text: 'oi, tudo bem?', ts: 1000 }] }])
+    const imported = repo.leadByPhone('5521974026883')!
+    assert.equal(imported.source, 'whatsapp_import')
+    const hooks = repo.listHooks()
+    repo.saveHooks([...hooks, { id: 'h-auto', name: 'Cobrança LP', token: 'tk-auto', enabled: true, prospectStageId: 'deal:C2:NEW', destination: null, instanceIds: [instanceId], cardFields: [{ code: 'UF_CRM_TOTAL', label: 'Total', source: 'card' }], playbook: { kind: 'cobranca', tone: 'formal', instruction: '' } }])
+    const n = sent.length
+    const r = await post('/webhook/leads/tk-auto', bitrixForm('ONCRMDEALUPDATE', '30'), 'form')
+    assert.equal(r.status, 200)
+    await waitFor(() => sent.length > n && sent.some((x) => x.jid.startsWith('5521974026883')))
+    const lead = repo.leadByPhone('5521974026883')!
+    const data = lead.data as { manual?: { kind: string; tone: string }; card?: Record<string, string> }
+    assert.equal(data.manual?.kind, 'cobranca')
+    assert.equal(data.manual?.tone, 'formal')
+    assert.equal(data.card?.Total, '40000')
+    assert.equal(lead.bitrixId, 'deal:30')
+    assert.ok(repo.activeConversationForLead(lead.id), 'a conversa da prospecção foi criada (a importada não bloqueia)')
+  })
+
+  it('o mesmo card atualizado de novo não é prospectado outra vez', async () => {
+    const n = sent.length
+    await post('/webhook/leads/tk-auto', bitrixForm('ONCRMDEALUPDATE', '30'), 'form')
+    await sleep(500)
+    assert.equal(sent.length, n)
+    assert.match(repo.hookStats()['h-auto'].result, /já foi prospectado/)
+  })
+
+  it('checagem de prontidão aponta o que falta (HTTPS público, chave de IA…)', async () => {
+    const { readiness } = await import('./readiness')
+    const checks = await readiness()
+    assert.equal(checks.find((c) => c.id === 'public')?.level, 'error') // sem PUBLIC_URL https
+    assert.equal(checks.find((c) => c.id === 'numbers')?.level, 'ok')
+    assert.equal(checks.find((c) => c.id === 'hooks')?.level, 'ok')
+    assert.equal(checks.find((c) => c.id === 'llm')?.level, 'error')
   })
 })

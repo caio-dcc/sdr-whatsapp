@@ -1,7 +1,7 @@
 'use client'
 
 import { memo, useMemo, useState } from 'react'
-import { Alert, Badge, Drawer, Group, Modal, Progress, SegmentedControl, SimpleGrid, Stack, Tabs, Text, Title, Tooltip, UnstyledButton } from '@mantine/core'
+import { Alert, Badge, Drawer, Group, Modal, Progress, SegmentedControl, SimpleGrid, Stack, Text, Title, Tooltip, UnstyledButton } from '@mantine/core'
 import { IconMessageCircle, IconRobot, IconTargetArrow } from '@tabler/icons-react'
 import type { InsightExample, InsightsData } from '@shared/types'
 import { OBJECTION_LABEL } from '@shared/types'
@@ -175,6 +175,7 @@ export function PerformancePanel() {
 
   const [inst, setInst] = useState<Inst | null>(null)
   const [approach, setApproach] = useState(false)
+  const [exTab, setExTab] = useState<'success' | 'failed'>('success')
   const [topic, setTopic] = useState<Topic | 'all' | null>(null)
 
   const [chat, setChat] = useState(false)
@@ -365,24 +366,15 @@ export function PerformancePanel() {
                 </Text>
               </Box>
             )}
-            <Tabs defaultValue="success">
-              <Tabs.List>
-                <Tabs.Tab value="success">Converteram</Tabs.Tab>
-                <Tabs.Tab value="failed">Não funcionaram</Tabs.Tab>
-              </Tabs.List>
-              {(['success', 'failed'] as const).map((k) => (
-                <Tabs.Panel key={k} value={k} pt="sm">
-                  <Stack gap="sm">
-                    {data.approach.examples.filter((e) => e.result === k).map((e) => <Excerpt key={e.conversationId} ex={e} onOpen={openChat} />)}
-                    {!data.approach.examples.some((e) => e.result === k) && (
-                      <Text size="sm" c="dimmed">
-                        Sem exemplos no período.
-                      </Text>
-                    )}
-                  </Stack>
-                </Tabs.Panel>
-              ))}
-            </Tabs>
+            <SegmentedControl fullWidth value={exTab} onChange={(v) => setExTab(v as 'success' | 'failed')} data={[{ value: 'success', label: 'Converteram' }, { value: 'failed', label: 'Não funcionaram' }]} />
+            <Stack gap="sm">
+              {data.approach.examples.filter((e) => e.result === exTab).map((e) => <Excerpt key={e.conversationId} ex={e} onOpen={openChat} />)}
+              {!data.approach.examples.some((e) => e.result === exTab) && (
+                <Text size="sm" c="dimmed">
+                  Sem exemplos no período.
+                </Text>
+              )}
+            </Stack>
           </Stack>
         )}
       </ExamplesModal>

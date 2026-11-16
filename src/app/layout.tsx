@@ -4,10 +4,10 @@ import { Providers } from '@/components/Providers'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Operação SDR · WhatsApp',
+  title: 'Hermes Agents',
   description: 'Operação de prospecção por WhatsApp com agentes SDR (Baileys + LangChain) integrada ao Bitrix24',
 }
-export const viewport: Viewport = { themeColor: '#4b7a18' }
+export const viewport: Viewport = { themeColor: '#0E1116' }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

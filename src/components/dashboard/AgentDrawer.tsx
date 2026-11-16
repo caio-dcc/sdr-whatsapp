@@ -1,66 +1,19 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, Card, Divider, Drawer, Group, Modal, MultiSelect, ScrollArea, Select, Stack, Switch, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
+import { useEffect, useState } from 'react'
+import { ActionIcon, Alert, Badge, Button, Card, Checkbox, Divider, Drawer, Group, Modal, MultiSelect, ScrollArea, Select, Stack, Switch, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
 import { Dropzone } from '@mantine/dropzone'
 import { notifications } from '@mantine/notifications'
-import { IconArrowRight, IconClipboardText, IconEye, IconFileText, IconPlus, IconTrash, IconUpload } from '@tabler/icons-react'
+import { IconInfoCircle, IconRestore, IconArrowRight, IconClipboardText, IconEye, IconFileText, IconPlus, IconTrash, IconUpload } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { DOC_SLOTS, TTS_VOICES, type AgentDocMeta, type AgentHookLink, type DocSlot } from '@shared/types'
+import { DEFAULT_MESSAGES, DOC_SLOTS, TTS_VOICES, type AgentMessages, type AgentDocMeta, type AgentHookLink, type DocSlot } from '@shared/types'
 import { api } from '@/lib/api'
 import { dm } from '@/lib/format'
-import { qk, useAgentHooks, useAgents, useDashboard, useMe } from '@/lib/queries'
-import { useStageLabel } from '@/lib/stages'
+import { qk, useAgents, useDashboard, useMe } from '@/lib/queries'
 
 const toast = (e: unknown) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
 const MAX_CHARS = 400_000
 const TEXT_TYPES = ['text/plain', 'text/markdown', 'text/csv', 'application/json', 'text/html']
-
-/**
- * Informações do card do Bitrix que chegam para este agente, vindas dos webhooks (funil/etapa) onde os números dele atuam.
- * Cada uma vira um {{campo}} que pode ser usado nas instruções; o agente também recebe todas elas no contexto do cliente.
- */
-function CardInfo({ agentId, onInsert, canEdit }: { agentId: string; onInsert: (token: string) => void; canEdit: boolean }) {
-  const { data: hooks = [] } = useAgentHooks(agentId)
-  const { data: me } = useMe()
-  const label = useStageLabel(!!me?.admin)
-  // webhooks que de fato atendem este agente: algum número dele foi escolhido, ou o webhook aceita qualquer número
-  const rows = useMemo(() => hooks.filter((h) => h.cardFields.length && (h.instanceIds.length > 0 || h.totalInstances === 0)), [hooks])
-  return (
-    <Card withBorder padding="sm" radius="md" data-tour="agent-card-info">
-      <Stack gap={6}>
-        <div>
-          <Text fw={600} size="sm">
-            Informações do card disponíveis
-          </Text>
-          <Text size="xs" c="dimmed">
-            Definidas em cada webhook (Configurações → Bitrix24 → Funil, etapa e informações). Clique para inserir o campo nas instruções como <b>{'{{campo}}'}</b>; na conversa ele vira o valor do card daquele cliente. Mesmo sem inserir, a IA recebe todas as informações abaixo.
-          </Text>
-        </div>
-        {!rows.length && (
-          <Text size="xs" c="dimmed">
-            Nenhum webhook entrega informações do card a este agente ainda. Escolha-as no assistente do webhook e marque os números deste agente.
-          </Text>
-        )}
-        {rows.map((h) => (
-          <div key={h.hookId}>
-            <Text size="xs" c="dimmed" mb={4}>
-              {h.name}
-              {label(h.prospectStageId) ? ` · ${label(h.prospectStageId)!.funnel} — ${label(h.prospectStageId)!.stage}` : ''}
-            </Text>
-            <Group gap={4}>
-              {h.cardFields.map((f) => (
-                <Badge key={f.code} variant="light" color="blue" style={{ cursor: canEdit ? 'pointer' : 'default', textTransform: 'none' }} onClick={() => canEdit && onInsert(`{{${f.label}}}`)} title={canEdit ? `Inserir {{${f.label}}} nas instruções` : f.label}>
-                  {f.label}
-                </Badge>
-              ))}
-            </Group>
-          </div>
-        ))}
-      </Stack>
-    </Card>
-  )
-}
 
 function Slot({ agentId, slot, docs, canEdit }: { agentId: string; slot: (typeof DOC_SLOTS)[number]; docs: AgentDocMeta[]; canEdit: boolean }) {
   const qc = useQueryClient()
@@ -196,7 +149,7 @@ function Slot({ agentId, slot, docs, canEdit }: { agentId: string; slot: (typeof
   )
 }
 
-/** configuração de um agente SDR: identidade, instruções e as 3 entradas de documentos. Um agente atende vários números */
+/** configuração de um agente (quem fala pelo WhatsApp): identidade, instruções e as 3 entradas de documentos. Um agente atende vários números */
 export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; initialAgentId: string | null; onClose: () => void }) {
   const { data: agents = [] } = useAgents()
   const { data: instances = [] } = useDashboard((d) => d.instances)
@@ -211,19 +164,9 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
   const [name, setName] = useState('')
   const [company, setCompany] = useState('')
   const [extra, setExtra] = useState('')
-  const extraRef = useRef<HTMLTextAreaElement>(null)
-  /** insere o campo na posição do cursor (ou no fim) */
-  const insertToken = (t: string) => {
-    const el = extraRef.current
-    const a = el?.selectionStart ?? extra.length
-    const b = el?.selectionEnd ?? extra.length
-    setExtra(`${extra.slice(0, a)}${t}${extra.slice(b)}`)
-    requestAnimationFrame(() => {
-      el?.focus()
-      el?.setSelectionRange(a + t.length, a + t.length)
-    })
-  }
   const [tts, setTts] = useState(false)
+  const [msgs, setMsgs] = useState<AgentMessages>({ ...DEFAULT_MESSAGES })
+  const [reask, setReask] = useState(true)
   const [ttsVoice, setTtsVoice] = useState('nova')
   const [saving, setSaving] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -244,6 +187,8 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
       setName(agent.name)
       setCompany(agent.company)
       setExtra(agent.extra)
+      setMsgs(agent.messages)
+      setReask(agent.reaskEnabled)
       setTts(agent.tts)
       setTtsVoice(agent.ttsVoice)
     }
@@ -254,7 +199,7 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
   const save = async () => {
     setSaving(true)
     try {
-      await api(`/agents/${current}`, { method: 'PATCH', body: { label, name, company, extra, tts, ttsVoice } })
+      await api(`/agents/${current}`, { method: 'PATCH', body: { label, name, company, extra, tts, ttsVoice, messages: msgs, reaskEnabled: reask } })
       await Promise.all([refresh(), qc.invalidateQueries({ queryKey: qk.dashboard })])
       notifications.show({ color: 'teal', message: 'Configuração do agente salva.' })
     } catch (e) {
@@ -287,7 +232,7 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
   const served = agent ? instances.filter((i) => agent.instanceIds.includes(i.id)) : []
 
   return (
-    <Drawer opened={open} onClose={onClose} position="left" size="lg" title="Agentes SDR" scrollAreaComponent={ScrollArea.Autosize}>
+    <Drawer opened={open} onClose={onClose} position="left" size="lg" title="Agentes" scrollAreaComponent={ScrollArea.Autosize}>
       <Stack gap="md">
         <Group align="flex-end" wrap="nowrap">
           <Select flex={1} label="Agente" data={agents.map((a) => ({ value: a.id, label: `${a.label} (${a.instanceIds.length} número${a.instanceIds.length === 1 ? '' : 's'})` }))} value={current} onChange={setCurrent} allowDeselect={false} placeholder="Nenhum agente criado" />
@@ -304,13 +249,61 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
             <Text size="xs" c="dimmed">
               {served.length ? `Atende: ${served.map((i) => i.label).join(', ')}. Troque o agente de cada número no painel de conexões.` : 'Ainda não atende nenhum número: escolha este agente no card de uma conexão.'}
             </Text>
-            <Group grow align="flex-start">
-              <TextInput label="Nome de gestão" description="Como aparece nas listas e no webhook (?agent=)." value={label} onChange={(e) => setLabel(e.currentTarget.value)} disabled={!canEdit} />
-              <TextInput label="Nome do SDR" description="Como se apresenta ao cliente." value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!canEdit} />
+            <Group grow align="flex-start" wrap="nowrap">
+              <TextInput label="Nome de gestão" description="Como aparece nas listas e no webhook (?agent=)." inputWrapperOrder={['label', 'input', 'description', 'error']} value={label} onChange={(e) => setLabel(e.currentTarget.value)} disabled={!canEdit} />
+              <TextInput label="Nome de apresentação" description="Como o agente se apresenta ao cliente no WhatsApp." inputWrapperOrder={['label', 'input', 'description', 'error']} value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!canEdit} />
             </Group>
             <TextInput label="Empresa" value={company} onChange={(e) => setCompany(e.currentTarget.value)} disabled={!canEdit} />
-            <Textarea ref={extraRef} label="Instruções extras" description="Regras específicas deste agente (tom, público, o que nunca dizer…). Use {{campo}} para citar informações do card." autosize minRows={3} maxRows={8} value={extra} onChange={(e) => setExtra(e.currentTarget.value)} disabled={!canEdit} />
-            <CardInfo agentId={agent.id} onInsert={insertToken} canEdit={canEdit} />
+            <Textarea label="Instruções extras" description="Regras específicas deste agente (tom, público, o que nunca dizer…). Use {{campo}} para citar informações do card." autosize minRows={3} maxRows={8} value={extra} onChange={(e) => setExtra(e.currentTarget.value)} disabled={!canEdit} />
+            <Card withBorder padding="sm" radius="md" data-tour="agent-messages">
+              <Stack gap="xs">
+                <div>
+                  <Text fw={600} size="sm">
+                    Mensagens do agente
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    Textos que o agente envia em momentos fixos da conversa. Use <b>{'{{agente}}'}</b>, <b>{'{{empresa}}'}</b> e <b>{'{{nome}}'}</b> (nome do cliente). Nada fica escondido no código: o que está aqui é o que vai para o cliente.
+                  </Text>
+                </div>
+                {(
+                  [
+                    ['confirm', '1ª mensagem (confirmação de identidade)', 'Primeira mensagem enviada ao lead. Aqui fica o pedido de resposta “Sim ou Não”: o cliente só avança para a conversa depois de responder.'],
+                    ['reask', 'Reconfirmação', 'Enviada quando o cliente responde algo que não é “Sim” nem “Não” à 1ª mensagem (no máximo 2 vezes).'],
+                    ['nudge', '2ª mensagem (cliente não respondeu)', 'Enviada depois do tempo de espera definido em Configurações → Operação, quando o cliente não responde.'],
+                    ['afterConfirm', 'Orientação após o “Sim”', 'Instrução interna para a IA escrever a 1ª resposta depois que o cliente confirma a identidade. O cliente não a vê.'],
+                  ] as const
+                ).map(([k, label, hint]) => (
+                  <div key={k}>
+                    {k === 'reask' && <Checkbox size="xs" mb={6} label="Enviar reconfirmação (desmarcado: a IA segue a conversa direto, sem pedir de novo o Sim/Não)" checked={reask} onChange={(e) => { const v = e.currentTarget.checked; setReask(v) }} disabled={!canEdit} />}
+                  <Textarea
+                    label={
+                      <span className="inline-flex items-center gap-1">
+                        {label}
+                        <Tooltip label={hint} multiline w={260}>
+                          <IconInfoCircle size={14} />
+                        </Tooltip>
+                      </span>
+                    }
+                    autosize
+                    minRows={2}
+                    maxRows={6}
+                    value={msgs[k]}
+                    onChange={(e) => { const v = e.currentTarget.value; setMsgs((m) => ({ ...m, [k]: v })) }}
+                    disabled={!canEdit || (k === 'reask' && !reask)}
+                    rightSection={
+                      canEdit && msgs[k] !== DEFAULT_MESSAGES[k] ? (
+                        <Tooltip label="Restaurar o texto padrão">
+                          <ActionIcon variant="subtle" size="sm" onClick={() => setMsgs((m) => ({ ...m, [k]: DEFAULT_MESSAGES[k] }))} aria-label="Restaurar padrão">
+                            <IconRestore size={14} />
+                          </ActionIcon>
+                        </Tooltip>
+                      ) : undefined
+                    }
+                  />
+                  </div>
+                ))}
+              </Stack>
+            </Card>
             <Card withBorder padding="sm" radius="md">
               <Group justify="space-between" wrap="nowrap" align="flex-start">
                 <Stack gap={2}>
@@ -344,7 +337,7 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
               <Slot key={s.slot} agentId={agent.id} slot={s} docs={docs} canEdit={canEdit} />
             ))}
             <Text size="xs" c="dimmed">
-              O agente lê estes textos como exemplos de atuação. Documentos grandes são cortados (≈7 mil caracteres cada). O SDR sempre fala português e nunca revela dados de outros clientes.
+              O agente lê estes textos como exemplos de atuação. Documentos grandes são cortados (≈7 mil caracteres cada). O agente sempre fala português e nunca revela dados de outros clientes.
             </Text>
           </>
         )}

@@ -314,7 +314,7 @@ export function FinishedPanel() {
       count={list.length}
       right={
         <SegmentedControl
-          size="xs"
+          size="sm"
           value={filter}
           onChange={(v) => setFilter(v as typeof filter)}
           data={[

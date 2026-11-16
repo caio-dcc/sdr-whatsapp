@@ -26,7 +26,7 @@ function Bar({ label, value, color, right, hint }: { label: string; value: numbe
             {right}
           </Text>
         </Group>
-        <Progress value={value == null ? 0 : value * 10} color={color} size={6} radius="xl" aria-label={label} />
+        <Progress mt={4} value={value == null ? 0 : value * 10} color={color} size={6} radius="xl" aria-label={label} />
       </div>
     </Tooltip>
   )
@@ -38,7 +38,7 @@ export function TraitBars({ conv }: { conv: Conversation }) {
   if (!t) return null
   const slow = slownessOf(t.avgReplySeconds)
   return (
-    <div className="grid gap-1.5" onClick={(e) => e.stopPropagation()}>
+    <div className="grid gap-2.5 px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
       <Group justify="space-between" gap={6} wrap="nowrap">
         <Group gap={4} wrap="nowrap">
           <IconSparkles size={13} />
@@ -50,7 +50,7 @@ export function TraitBars({ conv }: { conv: Conversation }) {
           {TRIAGE_LABEL[t.triage]}
         </Badge>
       </Group>
-      <div className="grid grid-cols-1 gap-x-3 gap-y-1.5 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-3">
         <Bar label="Nível de hostilidade do lead" value={t.hostility} color={tone(t.hostility, false)} right={`${t.hostility}/10`} hint="0 = cordial · 10 = agressivo (xingamentos, ameaça de denunciar ou bloquear). A IA reavalia a cada resposta do lead." />
         <Bar label="Entendimento sobre o assunto" value={t.understanding} color={tone(t.understanding, true)} right={`${t.understanding}/10`} hint="0 = não entendeu o assunto nem quem somos · 10 = entendeu bem e fala com propriedade do tema." />
         <Bar
