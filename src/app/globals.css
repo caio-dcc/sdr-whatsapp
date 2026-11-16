@@ -1,0 +1,100 @@
+/* Ordem das camadas: Tailwind preflight < Mantine < utilitários Tailwind */
+@layer theme, base, mantine, components, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@import '@mantine/core/styles.layer.css';
+@import '@mantine/dates/styles.layer.css';
+@import '@mantine/charts/styles.layer.css';
+@import '@mantine/notifications/styles.layer.css';
+@import '@mantine/dropzone/styles.layer.css';
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* transição suave no hover de botões (Mantine e nativos) */
+button,
+[role='button'],
+[role='option'],
+.mantine-Button-root,
+.mantine-ActionIcon-root,
+.mantine-UnstyledButton-root {
+  transition-property: background-color, border-color, color, opacity, box-shadow, transform;
+  transition-duration: 0.16s;
+  transition-timing-function: ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  button,
+  [role='button'],
+  [role='option'] {
+    transition-duration: 0.01ms;
+  }
+}
+
+/* alças de arraste entre quadrantes (duplo clique restaura) */
+.resize-handle {
+  position: relative;
+  flex: none;
+  outline: none;
+}
+.resize-handle--row {
+  width: 14px;
+  cursor: col-resize;
+}
+.resize-handle--col {
+  height: 14px;
+  cursor: row-resize;
+}
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  border-radius: 999px;
+  background: var(--mantine-color-dark-4);
+  transition: background 0.15s;
+}
+.resize-handle--row::after {
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+.resize-handle--col::after {
+  left: 50%;
+  top: 50%;
+  height: 4px;
+  width: 44px;
+  transform: translate(-50%, -50%);
+}
+.resize-handle[data-separator='hover']::after,
+.resize-handle[data-separator='active']::after,
+.resize-handle:focus-visible::after {
+  background: var(--mantine-primary-color-filled);
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mantine-color-dark-4) transparent;
+}
+
+/* linhas de lista: hover e seleção */
+.row-item {
+  cursor: pointer;
+  border-radius: var(--mantine-radius-md);
+  transition: background-color 0.12s;
+}
+.row-item:hover {
+  background: var(--mantine-color-dark-6);
+}
+.row-item[data-selected='true'] {
+  background: color-mix(in srgb, var(--mantine-primary-color-filled) 22%, transparent);
+}
+
+.bubble {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,653 @@
+import type {
+  AgentConfig,
+  AgentDocMeta,
+  Collaborator,
+  ConvMode,
+  ConvStage,
+  Conversation,
+  DocSlot,
+  Instance,
+  InstanceStatus,
+  Lead,
+  LeadStatus,
+  Meeting,
+  Message,
+  MessageAuthor,
+  Outcome,
+  OutcomeKind,
+  BitrixSettings,
+  BitrixDestination,
+  OperationSettings,
+  LegalSettings,
+  LlmSettings,
+} from '@shared/types'
+import { scoreOf } from '@shared/score'
+import { all, db, get, json, run } from './db'
+import { emit } from './bus'
+import { normalizePhone, now, token, uid } from './util'
+
+/* ------------------------------ configurações ------------------------------ */
+
+export const getSetting = <T>(key: string, fallback: T): T => json<T>(get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key)?.value, fallback)
+export function setSetting(key: string, value: unknown) {
+  run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value))
+  emit({ type: 'settings' })
+}
+export const getSecret = (key: string) => get<{ value: string }>('SELECT value FROM secrets WHERE key = ?', key)?.value ?? ''
+export function setSecret(key: string, value: string) {
+  if (!value) run('DELETE FROM secrets WHERE key = ?', key)
+  else run('INSERT INTO secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value)
+}
+
+export const DEFAULT_BITRIX: BitrixSettings = { webhookUrl: '', entity: 'deal', categoryId: '0', stageId: '', sourceId: 'WHATSAPP', notifyUserIds: [], syncCalendar: true }
+export const DEFAULT_OPERATION: OperationSettings = {
+  nudgeAfterMinutes: 60,
+  giveUpAfterMinutes: 720,
+  debounceSeconds: 8,
+  replyDelayMin: 2,
+  replyDelayMax: 7,
+  firstContactGapMin: 45,
+  firstContactGapMax: 120,
+  dailyLimitPerNumber: 40,
+  businessHours: { enabled: false, start: '08:00', end: '20:00', timezone: 'America/Sao_Paulo' },
+  meetingMinutes: 30,
+  meetingHours: { start: '09:00', end: '18:00', days: [1, 2, 3, 4, 5] },
+}
+export const DEFAULT_LLM: LlmSettings = { provider: 'openai', models: { openai: 'gpt-4.1-mini', gemini: 'gemini-2.5-flash', anthropic: 'claude-sonnet-5-5' } }
+export const DEFAULT_LEGAL: LegalSettings = { datajudKey: '', cpfLookupUrl: '' }
+
+export const bitrixSettings = (): BitrixSettings => ({ ...DEFAULT_BITRIX, ...getSetting<Partial<BitrixSettings>>('bitrix', {}) })
+export const operationSettings = (): OperationSettings => {
+  const s = getSetting<Partial<OperationSettings>>('operation', {})
+  return { ...DEFAULT_OPERATION, ...s, businessHours: { ...DEFAULT_OPERATION.businessHours, ...s.businessHours }, meetingHours: { ...DEFAULT_OPERATION.meetingHours, ...s.meetingHours } }
+}
+export const llmSettings = (): LlmSettings => {
+  const s = getSetting<Partial<LlmSettings>>('llm', {})
+  return { provider: s.provider ?? DEFAULT_LLM.provider, models: { ...DEFAULT_LLM.models, ...s.models } }
+}
+export const legalSettings = (): LegalSettings => ({ ...DEFAULT_LEGAL, ...getSetting<Partial<LegalSettings>>('legal', {}) })
+
+/* ------------------------------ webhooks de entrada de números ------------------------------ */
+
+export interface HookRec {
+  id: string
+  name: string
+  token: string
+  enabled: boolean
+  prospectStageId: string
+  destination: BitrixDestination | null
+}
+
+/** lista os webhooks; na 1ª vez cria o "Webhook principal" (aproveitando o token e o filtro antigos, se existirem) */
+export function listHooks(): HookRec[] {
+  const stored = getSetting<HookRec[] | null>('hooks', null)
+  if (stored) return stored
+  const legacy = getSetting<{ prospectStageId?: string }>('bitrix', {})
+  const first: HookRec = { id: uid(), name: 'Webhook principal', token: getSecret('lead_webhook_token') || token(24), enabled: true, prospectStageId: legacy.prospectStageId ?? '', destination: null }
+  setSetting('hooks', [first])
+  return [first]
+}
+export const saveHooks = (h: HookRec[]) => setSetting('hooks', h)
+export const hookByToken = (t: string) => listHooks().find((h) => h.token === t)
+export const hookById = (id: string | null | undefined) => (id ? listHooks().find((h) => h.id === id) : undefined)
+export const defaultDestination = (): BitrixDestination => {
+  const b = bitrixSettings()
+  return { entity: b.entity, categoryId: b.categoryId, stageId: b.stageId, sourceId: b.sourceId }
+}
+export function setLeadHook(leadId: string, hookId: string) {
+  run('UPDATE leads SET hook_id = ? WHERE id = ?', hookId, leadId)
+}
+/** funil onde o card qualificado deste lead deve cair (o do webhook de origem, senão o padrão) */
+export function destinationForLead(leadId: string): BitrixDestination {
+  const hookId = get<{ hook_id: string | null }>('SELECT hook_id FROM leads WHERE id = ?', leadId)?.hook_id
+  return hookById(hookId)?.destination ?? defaultDestination()
+}
+
+/* ------------------------------ eventos (log) ------------------------------ */
+
+export function logEvent(type: string, text: string, o: { conversationId?: string | null; level?: 'info' | 'warn' | 'error'; data?: unknown } = {}) {
+  try {
+    run('INSERT INTO events (id, conversation_id, type, level, text, data, ts) VALUES (?, ?, ?, ?, ?, ?, ?)', uid(), o.conversationId ?? null, type, o.level ?? 'info', text, o.data === undefined ? null : JSON.stringify(o.data), now())
+  } catch {
+    /* log nunca derruba o fluxo */
+  }
+  if (o.level === 'error') console.error(`[${type}] ${text}`)
+}
+
+/* ------------------------------ colaboradores ------------------------------ */
+
+const toCollab = (r: any): Collaborator => ({
+  id: r.id,
+  bitrixUserId: r.bitrix_user_id,
+  name: r.name,
+  email: r.email,
+  admin: !!r.admin,
+  canTakeover: !!r.admin || !!r.can_takeover,
+  canUploadDocs: !!r.admin || !!r.can_upload_docs,
+  canViewReports: !!r.admin || !!r.can_view_reports,
+  isSeller: !!r.is_seller,
+  active: !!r.active,
+  hasAccessKey: !!r.access_key,
+  createdAt: r.created_at,
+})
+export const listCollaborators = () => all('SELECT * FROM collaborators ORDER BY name COLLATE NOCASE').map(toCollab)
+export const getCollaborator = (id: string) => {
+  const r = get('SELECT * FROM collaborators WHERE id = ?', id)
+  return r ? toCollab(r) : undefined
+}
+export const collaboratorByKey = (key: string) => {
+  if (!key) return undefined
+  const r = get('SELECT * FROM collaborators WHERE access_key = ? AND active = 1', key)
+  return r ? toCollab(r) : undefined
+}
+export const sellers = () => listCollaborators().filter((c) => c.active && c.isSeller)
+
+export function upsertCollaborator(p: Partial<Omit<Collaborator, 'id' | 'createdAt' | 'hasAccessKey'>> & { id?: string; name: string }) {
+  const existing = p.id ? get('SELECT * FROM collaborators WHERE id = ?', p.id) : p.bitrixUserId ? get('SELECT * FROM collaborators WHERE bitrix_user_id = ?', p.bitrixUserId) : undefined
+  if (existing) {
+    run(
+      'UPDATE collaborators SET name = ?, email = ?, admin = ?, can_takeover = ?, can_upload_docs = ?, can_view_reports = ?, is_seller = ?, active = ? WHERE id = ?',
+      p.name ?? existing.name,
+      p.email ?? existing.email,
+      +(p.admin ?? !!existing.admin),
+      +(p.canTakeover ?? !!existing.can_takeover),
+      +(p.canUploadDocs ?? !!existing.can_upload_docs),
+      +(p.canViewReports ?? !!existing.can_view_reports),
+      +(p.isSeller ?? !!existing.is_seller),
+      +(p.active ?? !!existing.active),
+      existing.id,
+    )
+    emit({ type: 'collaborator' })
+    return getCollaborator(existing.id)!
+  }
+  const id = uid()
+  run(
+    'INSERT INTO collaborators (id, bitrix_user_id, name, email, admin, can_takeover, can_upload_docs, can_view_reports, is_seller, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    id,
+    p.bitrixUserId ?? null,
+    p.name,
+    p.email ?? null,
+    +(p.admin ?? false),
+    +(p.canTakeover ?? false),
+    +(p.canUploadDocs ?? false),
+    +(p.canViewReports ?? false),
+    +(p.isSeller ?? false),
+    +(p.active ?? true),
+    now(),
+  )
+  emit({ type: 'collaborator' })
+  return getCollaborator(id)!
+}
+export function setAccessKey(id: string, key: string | null) {
+  run('UPDATE collaborators SET access_key = ? WHERE id = ?', key, id)
+  emit({ type: 'collaborator' })
+}
+export function deleteCollaborator(id: string) {
+  run('DELETE FROM collaborators WHERE id = ?', id)
+  emit({ type: 'collaborator' })
+}
+
+/* ------------------------------ instâncias ------------------------------ */
+
+export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', company: '', extra: '' }
+const today = () => new Date().toISOString().slice(0, 10)
+
+const toInstance = (r: any): Instance => {
+  const sentToday = r.sent_date === today() ? r.sent_today : 0
+  const docs = all<{ slot: number; n: number }>('SELECT slot, COUNT(*) AS n FROM agent_docs WHERE instance_id = ? GROUP BY slot', r.id)
+  const count = (s: number) => docs.find((d) => d.slot === s)?.n ?? 0
+  return {
+    id: r.id,
+    label: r.label,
+    phone: r.phone,
+    status: r.status as InstanceStatus,
+    enabled: !!r.enabled,
+    priority: r.priority,
+    sentToday,
+    lastError: r.last_error,
+    lastOpenAt: r.last_open_at,
+    createdAt: r.created_at,
+    agent: { ...DEFAULT_AGENT, ...json<Partial<AgentConfig>>(r.agent, {}) },
+    docCounts: [count(1), count(2), count(3)],
+    activeConversations: get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE instance_id = ? AND mode != 'closed' AND imported = 0", r.id)?.n ?? 0,
+  }
+}
+export const listInstances = () => all('SELECT * FROM instances ORDER BY priority, created_at').map(toInstance)
+export const getInstance = (id: string) => {
+  const r = get('SELECT * FROM instances WHERE id = ?', id)
+  return r ? toInstance(r) : undefined
+}
+export function createInstance(label: string) {
+  const id = uid()
+  const prio = (get<{ m: number }>('SELECT MAX(priority) AS m FROM instances')?.m ?? 0) + 1
+  run('INSERT INTO instances (id, label, priority, agent, created_at) VALUES (?, ?, ?, ?, ?)', id, label, prio, JSON.stringify(DEFAULT_AGENT), now())
+  emit({ type: 'instance', instanceId: id })
+  return getInstance(id)!
+}
+export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: Partial<AgentConfig> }) {
+  const cur = getInstance(id)
+  if (!cur) return undefined
+  run('UPDATE instances SET label = ?, enabled = ?, priority = ?, agent = ? WHERE id = ?', p.label ?? cur.label, +(p.enabled ?? cur.enabled), p.priority ?? cur.priority, JSON.stringify({ ...cur.agent, ...p.agent }), id)
+  emit({ type: 'instance', instanceId: id })
+  return getInstance(id)!
+}
+export function setInstanceStatus(id: string, status: InstanceStatus, o: { phone?: string | null; error?: string | null } = {}) {
+  run(
+    'UPDATE instances SET status = ?, phone = COALESCE(?, phone), last_error = ?, last_open_at = CASE WHEN ? = \'open\' THEN ? ELSE last_open_at END WHERE id = ?',
+    status,
+    o.phone ?? null,
+    o.error === undefined ? null : o.error,
+    status,
+    now(),
+    id,
+  )
+  emit({ type: 'instance', instanceId: id })
+}
+export function bumpSent(id: string) {
+  const r = get<{ sent_date: string | null }>('SELECT sent_date FROM instances WHERE id = ?', id)
+  if (r?.sent_date === today()) run('UPDATE instances SET sent_today = sent_today + 1 WHERE id = ?', id)
+  else run('UPDATE instances SET sent_today = 1, sent_date = ? WHERE id = ?', today(), id)
+}
+export function deleteInstance(id: string) {
+  run('DELETE FROM instances WHERE id = ?', id)
+  emit({ type: 'instance', instanceId: id })
+}
+
+/* ------------------------------ documentos do agente ------------------------------ */
+
+export const listDocs = (instanceId: string): AgentDocMeta[] =>
+  all('SELECT id, instance_id, slot, name, LENGTH(content) AS chars, uploaded_by, created_at FROM agent_docs WHERE instance_id = ? ORDER BY slot, created_at', instanceId).map((r) => ({
+    id: r.id,
+    instanceId: r.instance_id,
+    slot: r.slot as DocSlot,
+    name: r.name,
+    chars: r.chars,
+    uploadedBy: r.uploaded_by,
+    createdAt: r.created_at,
+  }))
+export const docContents = (instanceId: string) => all<{ slot: number; name: string; content: string }>('SELECT slot, name, content FROM agent_docs WHERE instance_id = ? ORDER BY slot, created_at', instanceId)
+export const getDocText = (id: string) => get<{ name: string; content: string }>('SELECT name, content FROM agent_docs WHERE id = ?', id)
+export function addDoc(instanceId: string, slot: DocSlot, name: string, content: string, uploadedBy: string) {
+  const id = uid()
+  run('INSERT INTO agent_docs (id, instance_id, slot, name, content, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, instanceId, slot, name, content, uploadedBy, now())
+  emit({ type: 'instance', instanceId })
+  return id
+}
+export function deleteDoc(id: string) {
+  const d = get<{ instance_id: string }>('SELECT instance_id FROM agent_docs WHERE id = ?', id)
+  run('DELETE FROM agent_docs WHERE id = ?', id)
+  if (d) emit({ type: 'instance', instanceId: d.instance_id })
+}
+
+/* ------------------------------ leads ------------------------------ */
+
+const toLead = (r: any): Lead => ({
+  id: r.id,
+  phone: r.phone,
+  name: r.name,
+  cpf: r.cpf,
+  data: json<Record<string, unknown>>(r.data, {}),
+  status: r.status as LeadStatus,
+  source: r.source,
+  bitrixId: r.bitrix_id,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+})
+export const getLead = (id: string) => {
+  const r = get('SELECT * FROM leads WHERE id = ?', id)
+  return r ? toLead(r) : undefined
+}
+export const leadByPhone = (phone: string) => {
+  const r = get('SELECT * FROM leads WHERE phone = ?', phone)
+  return r ? toLead(r) : undefined
+}
+/** cria o lead; se o telefone já existe, devolve o existente (sem duplicar) */
+export function createLead(p: { phone: string; name?: string | null; cpf?: string | null; data?: Record<string, unknown>; source?: string }): { lead: Lead; created: boolean } {
+  const ex = leadByPhone(p.phone)
+  if (ex) return { lead: ex, created: false }
+  const id = uid()
+  const t = now()
+  run('INSERT INTO leads (id, phone, name, cpf, data, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, p.phone, p.name ?? null, p.cpf ?? null, JSON.stringify(p.data ?? {}), p.source ?? 'manual', t, t)
+  emit({ type: 'lead' })
+  return { lead: getLead(id)!, created: true }
+}
+export function setLeadStatus(id: string, status: LeadStatus) {
+  run('UPDATE leads SET status = ?, updated_at = ? WHERE id = ?', status, now(), id)
+  emit({ type: 'lead' })
+}
+export function patchLead(id: string, p: { name?: string; cpf?: string; data?: Record<string, unknown>; bitrixId?: string }) {
+  const l = getLead(id)
+  if (!l) return
+  run('UPDATE leads SET name = ?, cpf = ?, data = ?, bitrix_id = ?, updated_at = ? WHERE id = ?', p.name ?? l.name, p.cpf ?? l.cpf, JSON.stringify({ ...l.data, ...p.data }), p.bitrixId ?? l.bitrixId, now(), id)
+}
+export const queuedLeadCount = () => get<{ n: number }>("SELECT COUNT(*) AS n FROM leads WHERE status IN ('new','queued')")?.n ?? 0
+export const pendingLeads = (limit = 50) => all<{ id: string }>("SELECT id FROM leads WHERE status = 'new' ORDER BY created_at LIMIT ?", limit).map((r) => r.id)
+
+/* ------------------------------ conversas ------------------------------ */
+
+const CONV_SELECT = `SELECT c.*, l.name AS lead_name, l.phone AS lead_phone, l.bitrix_id AS bitrix_id, i.label AS instance_label, i.phone AS from_phone, col.name AS assigned_name,
+  (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'in' AND m.author = 'lead') AS in_count,
+  EXISTS (SELECT 1 FROM meetings mt WHERE mt.conversation_id = c.id AND mt.status != 'cancelled') AS has_meeting
+  FROM conversations c JOIN leads l ON l.id = c.lead_id LEFT JOIN instances i ON i.id = c.instance_id LEFT JOIN collaborators col ON col.id = c.assigned_to`
+
+const toConv = (r: any): Conversation => ({
+  id: r.id,
+  score: scoreOf({ stage: r.stage, unanswered: r.unanswered, needsHuman: !!r.needs_human, inCount: r.in_count, lastMessageAt: r.last_message_at, hasMeeting: !!r.has_meeting }),
+  leadId: r.lead_id,
+  leadName: r.lead_name,
+  leadPhone: r.lead_phone,
+  instanceId: r.instance_id,
+  instanceLabel: r.instance_label,
+  fromPhone: r.from_phone,
+  mode: r.mode as ConvMode,
+  stage: r.stage as ConvStage,
+  outcome: r.outcome as Outcome | null,
+  outcomeKind: r.outcome_kind as OutcomeKind | null,
+  outcomeNote: r.outcome_note,
+  needsHuman: !!r.needs_human,
+  assignedTo: r.assigned_name,
+  unread: r.unread,
+  unanswered: r.unanswered,
+  lastMessageAt: r.last_message_at,
+  lastMessagePreview: r.last_message_preview,
+  createdAt: r.created_at,
+  closedAt: r.closed_at,
+  bitrixId: r.bitrix_id ?? null,
+  imported: !!r.imported,
+})
+export const getConversation = (id: string) => {
+  const r = get(`${CONV_SELECT} WHERE c.id = ?`, id)
+  return r ? toConv(r) : undefined
+}
+/** campos crus que o fluxo precisa (e a view não expõe) */
+export const convRaw = (id: string) => get<{ id: string; lead_id: string; instance_id: string | null; jid: string; lid: string | null; summary: string; next_action_at: number | null; closing_since: number | null; assigned_to: string | null; first_reply_at: number | null }>('SELECT * FROM conversations WHERE id = ?', id)
+
+export function listConversations(o: { state: 'running' | 'finished'; limit?: number; instanceId?: string } = { state: 'running' }) {
+  const where = o.state === 'running' ? "c.mode != 'closed'" : "c.mode = 'closed'"
+  // em andamento: a prospecção ativa vem antes das conversas importadas do histórico
+  const order = o.state === 'running' ? 'c.imported, c.last_message_at DESC' : 'COALESCE(c.closed_at, c.last_message_at) DESC'
+  const inst = o.instanceId ? ' AND c.instance_id = ?' : ''
+  return all(`${CONV_SELECT} WHERE ${where}${inst} ORDER BY ${order} LIMIT ?`, ...(o.instanceId ? [o.instanceId] : []), o.limit ?? 100).map(toConv)
+}
+export const countRunning = () => get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE mode != 'closed'")?.n ?? 0
+
+const likeEsc = (t: string) => `%${t.replace(/[\\%_]/g, (m) => `\\${m}`)}%`
+/**
+ * busca nas conversas em andamento. Cada palavra precisa aparecer em algum destes: nome, telefone, ID do card Bitrix,
+ * dados do lead (valor, CPF, campos do Bitrix…), resumo ou qualquer mensagem da conversa.
+ */
+export function searchConversations(q: string, limit = 200) {
+  const terms = [...new Set(q.split(/\s+/).map((t) => t.replace(/^#/, '').trim()).filter(Boolean))].slice(0, 6)
+  if (!terms.length) return []
+  const cond = terms.map(
+    () =>
+      "(l.name LIKE ? ESCAPE '\\' OR l.phone LIKE ? ESCAPE '\\' OR l.bitrix_id LIKE ? ESCAPE '\\' OR l.data LIKE ? ESCAPE '\\' OR c.summary LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.text LIKE ? ESCAPE '\\'))",
+  )
+  const params = terms.flatMap((t) => {
+    const like = likeEsc(t)
+    const d = t.replace(/\D/g, '')
+    return [like, d ? likeEsc(d) : like, like, like, like, like]
+  })
+  return all(`${CONV_SELECT} WHERE c.mode != 'closed' AND ${cond.join(' AND ')} ORDER BY c.imported, c.last_message_at DESC LIMIT ?`, ...params, limit).map(toConv)
+}
+
+export function deleteConversation(id: string) {
+  run('DELETE FROM conversations WHERE id = ?', id)
+  emit({ type: 'conversation', conversationId: id })
+}
+/** conversas abertas penduradas em instância que caiu ou foi desativada */
+export const orphanConversations = () =>
+  all<{ id: string; instance_id: string }>(
+    "SELECT c.id, c.instance_id FROM conversations c JOIN instances i ON i.id = c.instance_id WHERE c.mode != 'closed' AND c.imported = 0 AND (i.status = 'logged_out' OR i.enabled = 0)",
+  )
+export const activeConversationForLead = (leadId: string) => get<{ id: string }>("SELECT id FROM conversations WHERE lead_id = ? AND mode != 'closed' LIMIT 1", leadId)?.id
+export const lastConversationForLead = (leadId: string) => get<{ id: string }>('SELECT id FROM conversations WHERE lead_id = ? ORDER BY created_at DESC LIMIT 1', leadId)?.id
+
+export function createConversation(p: { leadId: string; instanceId: string; jid: string; lid?: string | null }) {
+  const id = uid()
+  const t = now()
+  run('INSERT INTO conversations (id, lead_id, instance_id, jid, lid, last_message_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, p.leadId, p.instanceId, p.jid, p.lid ?? null, t, t)
+  emit({ type: 'conversation', conversationId: id })
+  return getConversation(id)!
+}
+
+type ConvPatch = Partial<{
+  instanceId: string | null
+  jid: string
+  lid: string | null
+  mode: ConvMode
+  stage: ConvStage
+  outcome: Outcome | null
+  outcomeKind: OutcomeKind | null
+  outcomeNote: string
+  needsHuman: boolean
+  assignedTo: string | null
+  unread: number
+  unanswered: number
+  nextActionAt: number | null
+  closingSince: number | null
+  summary: string
+  closedAt: number | null
+  firstReplyAt: number | null
+}>
+const COLS: Record<keyof ConvPatch, string> = {
+  instanceId: 'instance_id',
+  jid: 'jid',
+  lid: 'lid',
+  mode: 'mode',
+  stage: 'stage',
+  outcome: 'outcome',
+  outcomeKind: 'outcome_kind',
+  outcomeNote: 'outcome_note',
+  needsHuman: 'needs_human',
+  assignedTo: 'assigned_to',
+  unread: 'unread',
+  unanswered: 'unanswered',
+  nextActionAt: 'next_action_at',
+  closingSince: 'closing_since',
+  summary: 'summary',
+  closedAt: 'closed_at',
+  firstReplyAt: 'first_reply_at',
+}
+export function patchConversation(id: string, p: ConvPatch) {
+  const keys = (Object.keys(p) as (keyof ConvPatch)[]).filter((k) => k in COLS)
+  if (!keys.length) return getConversation(id)
+  run(`UPDATE conversations SET ${keys.map((k) => `${COLS[k]} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => (typeof p[k] === 'boolean' ? +(p[k] as boolean) : (p[k] ?? null))), id)
+  emit({ type: 'conversation', conversationId: id })
+  return getConversation(id)
+}
+
+/** acha a conversa aberta (ou a mais recente) pelo JID do cliente, preferindo a instância que recebeu */
+export function findConversation(instanceId: string, jids: string[]) {
+  if (!jids.length) return undefined
+  const ph = jids.map(() => '?').join(',')
+  const r = get<{ id: string }>(
+    `SELECT id FROM conversations WHERE (jid IN (${ph}) OR lid IN (${ph})) ORDER BY (instance_id = ?) DESC, (mode != 'closed') DESC, last_message_at DESC LIMIT 1`,
+    ...jids,
+    ...jids,
+    instanceId,
+  )
+  return r ? getConversation(r.id) : undefined
+}
+
+export function rememberLid(lid: string, jid: string) {
+  run('INSERT INTO lid_map (lid, jid) VALUES (?, ?) ON CONFLICT(lid) DO UPDATE SET jid = excluded.jid', lid, jid)
+}
+export const jidForLid = (lid: string) => get<{ jid: string }>('SELECT jid FROM lid_map WHERE lid = ?', lid)?.jid
+
+/* ------------------------------ mensagens ------------------------------ */
+
+const toMsg = (r: any): Message => ({ id: r.id, conversationId: r.conversation_id, direction: r.direction, author: r.author as MessageAuthor, kind: r.kind, text: r.text, status: r.status, ts: r.ts })
+export const messageExists = (waId: string) => !!get('SELECT 1 FROM messages WHERE wa_id = ?', waId)
+export const listMessages = (conversationId: string, limit = 300): Message[] =>
+  all('SELECT * FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?) ORDER BY ts', conversationId, limit).map(toMsg)
+
+export function addMessage(m: { conversationId: string; direction: 'in' | 'out'; author: MessageAuthor; kind?: Message['kind']; text: string; waId?: string | null; ts?: number }) {
+  const id = uid()
+  const ts = m.ts ?? now()
+  run('INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, m.conversationId, m.direction, m.author, m.kind ?? 'text', m.text, m.waId ?? null, ts)
+  if (m.author !== 'system') {
+    const preview = (m.kind && m.kind !== 'text' && !m.text ? `[${m.kind}]` : m.text).replace(/\s+/g, ' ').slice(0, 140)
+    run('UPDATE conversations SET last_message_at = ?, last_message_preview = ?, unread = CASE WHEN ? = \'in\' THEN unread + 1 ELSE unread END WHERE id = ?', ts, preview, m.direction, m.conversationId)
+  }
+  emit({ type: 'message', conversationId: m.conversationId })
+  return id
+}
+
+/* ------------------------------ histórico do WhatsApp (importação) ------------------------------ */
+
+export interface HistoryChat {
+  /** JIDs do contato (telefone e/ou @lid) */
+  jids: string[]
+  lid: string | null
+  name: string | null
+  messages: { waId: string; fromMe: boolean; kind: Message['kind']; text: string; ts: number }[]
+}
+
+/** o mesmo celular brasileiro com e sem o 9º dígito (o WhatsApp antigo e o cadastro do Bitrix divergem) */
+const phoneVariants = (p: string) => {
+  const v = [p]
+  if (p.startsWith('55')) {
+    if (p.length === 12 && /[6-9]/.test(p[4])) v.push(`${p.slice(0, 4)}9${p.slice(4)}`)
+    if (p.length === 13 && p[4] === '9') v.push(`${p.slice(0, 4)}${p.slice(5)}`)
+  }
+  return v
+}
+
+/**
+ * Traz conversas que o número já tinha antes de ser vinculado. Cada chat vira uma conversa "importada": modo humano
+ * (o agente NUNCA responde), fora dos relatórios e do fallback. O contato é ligado ao lead pelo telefone (e ao card do
+ * Bitrix, quando o lead tem um); se não existir lead, cria um já como "contatado" para não entrar na fila de prospecção.
+ * Pode ser chamada várias vezes com o mesmo chat (o histórico chega em lotes): mensagens repetidas são ignoradas.
+ */
+export function importChats(instanceId: string, chats: HistoryChat[]) {
+  const stat = { conversations: 0, messages: 0, skipped: 0 }
+  const touched = new Set<string>()
+  db.exec('BEGIN')
+  try {
+    for (const ch of chats) {
+      if (!ch.messages.length) continue
+      const pnJid = ch.jids.find((j) => j.endsWith('@s.whatsapp.net')) ?? ch.jids.map((j) => (j.endsWith('@lid') ? jidForLid(j) : undefined)).find(Boolean)
+      const phone = normalizePhone(pnJid?.split('@')[0].split(':')[0])
+      if (!pnJid || !phone) {
+        stat.skipped++
+        continue
+      }
+      const jid = `${phone}@s.whatsapp.net`
+      const msgs = [...ch.messages].sort((a, b) => a.ts - b.ts)
+      const hasIn = msgs.some((m) => !m.fromMe)
+
+      let lead = phoneVariants(phone).map(leadByPhone).find(Boolean)
+      if (!lead) lead = createLead({ phone, name: ch.name, source: 'whatsapp_import' }).lead
+      else if (!lead.name && ch.name) patchLead(lead.id, { name: ch.name })
+      // quem já conversa com a equipe não pode receber a primeira mensagem fria do agente
+      if (lead.status === 'new' || lead.status === 'queued') setLeadStatus(lead.id, hasIn ? 'replied' : 'contacted')
+
+      let convId = findConversation(instanceId, [...ch.jids, jid])?.id
+      if (!convId) {
+        convId = uid()
+        run(
+          "INSERT INTO conversations (id, lead_id, instance_id, jid, lid, mode, stage, imported, last_message_at, created_at) VALUES (?, ?, ?, ?, ?, 'human', 'engaged', 1, ?, ?)",
+          convId,
+          lead.id,
+          instanceId,
+          jid,
+          ch.lid,
+          msgs[msgs.length - 1].ts,
+          msgs[0].ts,
+        )
+        stat.conversations++
+      }
+      const have = new Set(all<{ wa_id: string }>('SELECT wa_id FROM messages WHERE conversation_id = ? AND wa_id IS NOT NULL', convId).map((r) => r.wa_id))
+      let last: (typeof msgs)[number] | undefined
+      for (const m of msgs) {
+        if (have.has(m.waId)) continue
+        have.add(m.waId)
+        run(
+          'INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          uid(),
+          convId,
+          m.fromMe ? 'out' : 'in',
+          m.fromMe ? 'human' : 'lead',
+          m.kind,
+          m.text,
+          m.waId,
+          m.ts,
+        )
+        stat.messages++
+        last = m
+      }
+      if (last) {
+        const preview = (last.kind !== 'text' && !last.text ? `[${last.kind}]` : last.text).replace(/\s+/g, ' ').slice(0, 140)
+        run('UPDATE conversations SET last_message_preview = CASE WHEN ? >= last_message_at THEN ? ELSE last_message_preview END, last_message_at = MAX(last_message_at, ?) WHERE id = ?', last.ts, preview, last.ts, convId)
+        touched.add(convId)
+      }
+    }
+    db.exec('COMMIT')
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+  // lotes grandes: um aviso só (o painel recarrega tudo) em vez de um por conversa
+  if (touched.size > 40) emit({ type: 'lead' })
+  else for (const id of touched) emit({ type: 'conversation', conversationId: id })
+  return stat
+}
+
+/* ------------------------------ reuniões ------------------------------ */
+
+const MEET_SELECT = `SELECT m.*, l.name AS lead_name, l.phone AS lead_phone, c.name AS assignee_name FROM meetings m LEFT JOIN leads l ON l.id = m.lead_id LEFT JOIN collaborators c ON c.id = m.assignee_id`
+const toMeeting = (r: any): Meeting => ({
+  id: r.id,
+  conversationId: r.conversation_id,
+  leadId: r.lead_id,
+  leadName: r.lead_name,
+  leadPhone: r.lead_phone,
+  title: r.title,
+  startTs: r.start_ts,
+  endTs: r.end_ts,
+  assigneeId: r.assignee_id,
+  assigneeName: r.assignee_name,
+  status: r.status,
+  notes: r.notes,
+  bitrixEventId: r.bitrix_event_id,
+  createdAt: r.created_at,
+})
+export const getMeeting = (id: string) => {
+  const r = get(`${MEET_SELECT} WHERE m.id = ?`, id)
+  return r ? toMeeting(r) : undefined
+}
+export const meetingForConversation = (conversationId: string) => {
+  const r = get(`${MEET_SELECT} WHERE m.conversation_id = ? AND m.status != 'cancelled' ORDER BY m.created_at DESC LIMIT 1`, conversationId)
+  return r ? toMeeting(r) : undefined
+}
+export const listMeetings = (from: number, to: number) => all(`${MEET_SELECT} WHERE m.start_ts >= ? AND m.start_ts < ? AND m.status != 'cancelled' ORDER BY m.start_ts`, from, to).map(toMeeting)
+export const busyRanges = (from: number, to: number) => all<{ assignee_id: string | null; start_ts: number; end_ts: number }>("SELECT assignee_id, start_ts, end_ts FROM meetings WHERE status = 'scheduled' AND end_ts > ? AND start_ts < ?", from, to)
+
+export function addMeeting(p: { conversationId?: string | null; leadId?: string | null; title: string; startTs: number; endTs: number; assigneeId: string | null; notes?: string }) {
+  const id = uid()
+  run('INSERT INTO meetings (id, conversation_id, lead_id, title, start_ts, end_ts, assignee_id, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, p.conversationId ?? null, p.leadId ?? null, p.title, p.startTs, p.endTs, p.assigneeId, p.notes ?? '', now())
+  emit({ type: 'meeting' })
+  return getMeeting(id)!
+}
+export function patchMeeting(id: string, p: { status?: Meeting['status']; bitrixEventId?: string; assigneeId?: string | null; startTs?: number; endTs?: number; notes?: string }) {
+  const m = getMeeting(id)
+  if (!m) return undefined
+  run('UPDATE meetings SET status = ?, bitrix_event_id = ?, assignee_id = ?, start_ts = ?, end_ts = ?, notes = ? WHERE id = ?', p.status ?? m.status, p.bitrixEventId ?? m.bitrixEventId, p.assigneeId === undefined ? m.assigneeId : p.assigneeId, p.startTs ?? m.startTs, p.endTs ?? m.endTs, p.notes ?? m.notes, id)
+  emit({ type: 'meeting' })
+  return getMeeting(id)
+}
+
+/* ------------------------------ agendador ------------------------------ */
+
+/** conversas abertas, em modo agente, cuja próxima ação (cutucada / desistência) já venceu */
+export const dueConversations = (t = now()) => all<{ id: string }>("SELECT id FROM conversations WHERE mode = 'agent' AND next_action_at IS NOT NULL AND next_action_at <= ? LIMIT 100", t).map((r) => r.id)
+/** o cliente escreveu e o agente não respondeu (queda no meio do caminho) */
+export const unansweredByAgent = () =>
+  all<{ id: string }>(
+    `SELECT c.id FROM conversations c WHERE c.mode = 'agent' AND c.stage != 'confirming'
+     AND (SELECT direction FROM messages m WHERE m.conversation_id = c.id AND m.author != 'system' ORDER BY ts DESC LIMIT 1) = 'in'
+     AND c.last_message_at > ? AND c.last_message_at < ?`,
+    now() - 6 * 3600_000,
+    now() - 90_000,
+  ).map((r) => r.id)
