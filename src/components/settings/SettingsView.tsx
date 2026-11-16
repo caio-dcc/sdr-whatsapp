@@ -1,12 +1,13 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, Loader, MultiSelect, NumberInput, PasswordInput, Select, SegmentedControl, Stack, Switch, Table, Tabs, Text, TextInput, Textarea, Title } from '@mantine/core'
+import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, MultiSelect, NumberInput, PasswordInput, Select, SegmentedControl, Stack, Switch, Table, Tabs, Text, TextInput, Textarea, Title } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CHAT_MODELS, PROVIDERS, type BitrixPipeline, type BitrixSettings, type BitrixUser, type LegalSettings, type OperationSettings, type Provider } from '@shared/types'
 import { api } from '@/lib/api'
+import { Loading } from '@/components/Loading'
 import { dm, phoneFmt } from '@/lib/format'
 import { qk, useMe, useSettings } from '@/lib/queries'
 import { BitrixTab } from './BitrixTab'
@@ -103,7 +104,7 @@ function LlmTab() {
       setModels(all.llm.models)
     }
   }, [all?.llm.provider]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (!all) return <Loader />
+  if (!all) return <Loading fill />
   const refresh = () => qc.invalidateQueries({ queryKey: qk.settings })
   const saveKey = async (p: Provider) => {
     try {
@@ -309,12 +310,12 @@ export function SettingsView() {
     <div className="scroll-thin h-full overflow-auto p-4">
       <Stack maw={980} mx="auto" gap="md">
         <Title order={3}>Configurações</Title>
-        {isLoading && <Loader />}
+        {isLoading && <Loading />}
         {error && <Alert color="red">{(error as Error).message}</Alert>}
         {all && (
           <Tabs defaultValue="bitrix" keepMounted={false}>
             <Tabs.List mb="md">
-              <Tabs.Tab value="bitrix" leftSection={<IconBuildingBank size={16} />}>Bitrix24</Tabs.Tab>
+              <Tabs.Tab data-tour="tab-bitrix" value="bitrix" leftSection={<IconBuildingBank size={16} />}>Bitrix24</Tabs.Tab>
               <Tabs.Tab value="leads" leftSection={<IconUsersGroup size={16} />}>Leads</Tabs.Tab>
               <Tabs.Tab value="operacao" leftSection={<IconClockHour4 size={16} />}>Operação</Tabs.Tab>
               <Tabs.Tab value="ia" leftSection={<IconRobot size={16} />}>Modelos de IA</Tabs.Tab>

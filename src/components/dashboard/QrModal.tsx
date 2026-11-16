@@ -57,7 +57,7 @@ export function QrModal({ instanceId, onClose }: { instanceId: string | null; on
               <Text size="xs" c="dimmed" ta="center">
                 No celular: WhatsApp → Configurações → Aparelhos conectados → Conectar um aparelho.
               </Text>
-              {inst.lastError && <Alert color="orange" p="xs"><Text size="xs">{inst.lastError}</Text></Alert>}
+              {inst.lastError && inst.status !== 'connecting' && inst.status !== 'qr' && <Alert color="orange" p="xs"><Text size="xs">{inst.lastError}</Text></Alert>}
             </Stack>
           </Tabs.Panel>
           <Tabs.Panel value="code">
@@ -72,7 +72,7 @@ export function QrModal({ instanceId, onClose }: { instanceId: string | null; on
                 </Button>
               </Group>
               {inst.pairingCode && (
-                <Alert color="teal" title="Digite este código no celular">
+                <Alert color="brand" title="Digite este código no celular">
                   <Text fz={28} fw={700} ff="monospace" ta="center">
                     {inst.pairingCode}
                   </Text>

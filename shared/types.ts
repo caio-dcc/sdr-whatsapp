@@ -5,6 +5,42 @@
 export type InstanceStatus = 'disconnected' | 'connecting' | 'qr' | 'open' | 'logged_out'
 
 /** 3 entradas de documentos de texto por instância: o agente SDR aprende com eles */
+/** vozes disponíveis para as respostas em áudio (TTS) */
+export const TTS_VOICES = [
+  { value: 'nova', label: 'Nova (feminina, calorosa)' },
+  { value: 'shimmer', label: 'Shimmer (feminina, suave)' },
+  { value: 'coral', label: 'Coral (feminina, simpática)' },
+  { value: 'sage', label: 'Sage (feminina, calma)' },
+  { value: 'alloy', label: 'Alloy (neutra)' },
+  { value: 'onyx', label: 'Onyx (masculina, grave)' },
+  { value: 'echo', label: 'Echo (masculina)' },
+  { value: 'ash', label: 'Ash (masculina, firme)' },
+] as const
+
+/** prospecção manual: finalidade do contato e tom de voz (pré-definições) */
+export const MANUAL_KINDS = [
+  { value: 'sdr', label: 'SDR (prospecção)', instruction: 'Faça uma prospecção ativa: entenda a necessidade do cliente e conduza para uma reunião com um vendedor.' },
+  { value: 'cobranca', label: 'Cobrança', instruction: 'Faça uma cobrança amigável: lembre do débito/pendência em aberto, entenda o motivo do atraso e ofereça formas de regularizar, sem ameaçar nem constranger.' },
+  { value: 'negociacao', label: 'Negociação', instruction: 'Conduza uma negociação: ouça a proposta do cliente, apresente condições dentro do que está nos documentos e busque um acordo claro; encaminhe a um vendedor para fechar.' },
+  { value: 'venda', label: 'Venda', instruction: 'Conduza uma venda: apresente o serviço com foco no benefício, tire dúvidas e leve o cliente à decisão de contratar, acionando um vendedor para fechar.' },
+] as const
+export type ManualKind = (typeof MANUAL_KINDS)[number]['value']
+export const MANUAL_TONES = [
+  { value: 'cordial', label: 'Cordial e profissional' },
+  { value: 'amigavel', label: 'Amigável e leve' },
+  { value: 'formal', label: 'Formal' },
+  { value: 'firme', label: 'Firme e objetivo' },
+  { value: 'empatico', label: 'Empático e acolhedor' },
+] as const
+export type ManualTone = (typeof MANUAL_TONES)[number]['value']
+/** guardado em lead.data.manual: o agente segue isto naquela conversa */
+export interface ManualProspect {
+  kind: ManualKind
+  tone: ManualTone
+  company: string
+  instruction: string
+}
+
 export const DOC_SLOTS = [
   { slot: 1, title: 'Roteiros e exemplos de abordagem', hint: 'Conversas de exemplo, aberturas, tom de voz e como conduzir o cliente até a reunião.' },
   { slot: 2, title: 'Objeções e respostas', hint: 'Dúvidas e recusas comuns do cliente e a melhor forma de responder.' },
@@ -14,7 +50,7 @@ export type DocSlot = 1 | 2 | 3
 
 export interface AgentDocMeta {
   id: string
-  instanceId: string
+  agentId: string
   slot: DocSlot
   name: string
   chars: number
@@ -30,6 +66,27 @@ export interface AgentConfig {
   company: string
   /** instruções extras livres */
   extra: string
+  /** responde por áudio (a mesma mensagem, em voz sintetizada) */
+  tts: boolean
+  ttsVoice: string
+}
+
+/** agente SDR: identidade, instruções e documentos. Um agente atende vários números (conexões) */
+export interface Agent {
+  id: string
+  /** nome de gestão (aparece nas listas e pode ser usado no webhook: ?agent=…) */
+  label: string
+  /** nome com que o SDR se apresenta ao cliente */
+  name: string
+  company: string
+  extra: string
+  /** responde por áudio (voz sintetizada) em vez de texto, para acessibilidade */
+  tts: boolean
+  ttsVoice: string
+  docCounts: [number, number, number]
+  /** números (conexões) que este agente atende */
+  instanceIds: string[]
+  createdAt: number
 }
 
 export interface Instance {
@@ -43,6 +100,9 @@ export interface Instance {
   lastError: string | null
   lastOpenAt: number | null
   createdAt: number
+  /** agente que atende este número (null = nenhum: o número só recebe, quem responde é humano) */
+  agentId: string | null
+  /** configuração efetiva: `enabled` vale só se o número tem agente e a chave do número está ligada */
   agent: AgentConfig
   docCounts: [number, number, number]
   activeConversations: number
@@ -85,6 +145,25 @@ export const OUTCOME_KIND_LABEL: Record<OutcomeKind, string> = {
   other: 'Outro',
 }
 
+/** triagem da IA: o lead agendou, recusou, está interessado ou ainda não decidiu */
+export type Triage = 'scheduled' | 'declined' | 'interested' | 'undecided'
+export const TRIAGE_LABEL: Record<Triage, string> = {
+  scheduled: 'Agendou reunião',
+  declined: 'Não quis',
+  interested: 'Interessado',
+  undecided: 'Indefinido',
+}
+
+export interface ConversationTraits {
+  /** 0 (cordial) a 10 (hostil) */
+  hostility: number
+  /** 0 (não entendeu nada) a 10 (entendeu bem o assunto) */
+  understanding: number
+  /** tempo médio que o lead leva para responder, em segundos (null = ainda não respondeu) */
+  avgReplySeconds: number | null
+  triage: Triage
+}
+
 export interface Conversation {
   id: string
   leadId: string
@@ -107,6 +186,10 @@ export interface Conversation {
   unanswered: number
   /** 0–10: quão bem está indo (ver shared/score.ts) */
   score: number
+  /** "personalidade" do lead nesta conversa (triagem da IA, atualizada a cada resposta); null = ainda não avaliada */
+  traits: ConversationTraits | null
+  /** resumo do atendimento */
+  summary?: string
   lastMessageAt: number
   lastMessagePreview: string
   createdAt: number
@@ -124,6 +207,8 @@ export interface Message {
   direction: 'in' | 'out'
   author: MessageAuthor
   kind: 'text' | 'audio' | 'image' | 'other'
+  /** tem arquivo para tocar/ver (GET /api/messages/:id/media) */
+  media: 'audio' | 'image' | 'sticker' | null
   text: string
   status: string
   ts: number
@@ -192,6 +277,21 @@ export interface BitrixDestination {
   sourceId: string
 }
 
+/** informação do card (ou do contato) do Bitrix que a IA recebe para prospectar; `code` é o campo no Bitrix, `label` o nome mostrado ao agente */
+export interface CardField {
+  code: string
+  label: string
+  /** card = campo do lead/negócio · contact = campo do contato vinculado ao negócio */
+  source: 'card' | 'contact'
+}
+
+/** campo disponível no Bitrix para escolher (lista da API) */
+export interface BitrixCardField extends CardField {
+  type: string
+  /** campo personalizado (UF_CRM_…) */
+  custom: boolean
+}
+
 /** webhook de entrada de números: cada um pode ter o próprio funil de destino para os qualificados */
 export interface LeadHook {
   id: string
@@ -201,8 +301,31 @@ export interface LeadHook {
   prospectStageId: string
   /** null = usa o funil padrão das configurações */
   destination: BitrixDestination | null
+  /**
+   * números (conexões) que atendem os leads deste webhook/funil/etapa. O agente é o do próprio número.
+   * Os leads se dividem entre eles pelo menor número de envios no dia. Vazio = qualquer número com agente ligado.
+   */
+  instanceIds: string[]
+  /** informações do card que a IA recebe ao prospectar (aparecem para o agente como {{campo}}) */
+  cardFields: CardField[]
   /** URL a colar no webhook de saída do Bitrix */
   url: string
+}
+
+/** webhook visto a partir de um agente: os números DELE que atendem aquele funil/etapa (configurado em Configurações → Bitrix24) */
+export interface AgentHookLink {
+  hookId: string
+  name: string
+  /** webhook ligado */
+  enabled: boolean
+  /** funil/etapa que disparam a prospecção ("deal:C2:NEW" · "lead:NEW" · vazio = não dispara) */
+  prospectStageId: string
+  /** números deste agente escolhidos no webhook (vazio = o agente não atende este webhook) */
+  instanceIds: string[]
+  /** quantos números atendem o webhook no total (0 = qualquer número) */
+  totalInstances: number
+  /** informações do card que este webhook entrega à IA */
+  cardFields: CardField[]
 }
 
 export interface BitrixSettings {
@@ -295,6 +418,8 @@ export interface DashboardData {
   running: Conversation[]
   /** total de conversas em andamento (a lista `running` vem limitada) */
   runningTotal: number
+  /** idem, sem as importadas do histórico que não vieram do Bitrix */
+  runningBitrixTotal: number
   finished: Conversation[]
   needsHuman: number
   queuedLeads: number
@@ -324,10 +449,72 @@ export interface ReportData {
   byInstance: { instanceId: string; label: string; phone: string | null; contacted: number; replied: number; success: number; failed: number; messagesOut: number; banned: boolean }[]
 }
 
+/* ------------------------------ desempenho (calendário) ------------------------------ */
+
+export type ObjectionTopic = 'price' | 'no_time' | 'think' | 'trust' | 'already' | 'no_interest'
+export const OBJECTION_LABEL: Record<ObjectionTopic, string> = {
+  price: 'Preço / custo',
+  no_time: 'Sem tempo / agora não',
+  think: 'Vou pensar',
+  trust: 'Desconfiança',
+  already: 'Já resolveu / já tem',
+  no_interest: 'Sem interesse',
+}
+
+/** trecho de uma conversa para mostrar como exemplo; `hit` marca a fala do cliente (objeção) que originou o exemplo */
+export interface InsightExample {
+  conversationId: string
+  leadName: string | null
+  instanceLabel: string | null
+  result: 'success' | 'failed' | 'open'
+  /** só nas objeções */
+  topic?: ObjectionTopic
+  /** a IA respondeu à objeção? */
+  countered?: boolean
+  /** o cliente seguiu conversando depois da resposta da IA? */
+  continued?: boolean
+  ts: number
+  excerpt: { who: 'lead' | 'agent'; text: string; hit?: boolean }[]
+}
+
+export interface InsightsData {
+  from: number
+  to: number
+  /** conversas criadas no período e o que aconteceu com elas */
+  funnel: { contacted: number; replied: number; engaged: number; success: number; failed: number; open: number }
+  byInstance: { instanceId: string; label: string; phone: string | null; contacted: number; replied: number; engaged: number; success: number; failed: number; open: number; successRate: number; failRate: number; banned: boolean }[]
+  approach: {
+    /** responderam à 1ª mensagem */
+    replyRate: number
+    /** passaram da confirmação de identidade para a conversa */
+    engagedRate: number
+    /** média de mensagens da IA até o sucesso */
+    avgAgentMsgsToSuccess: number | null
+    /** minutos até a 1ª resposta (mediana) */
+    medianFirstReplyMinutes: number | null
+    /** 1ª mensagem enviada e o seu resultado */
+    openingText: string | null
+    examples: InsightExample[]
+  }
+  objections: {
+    total: number
+    /** a IA respondeu */
+    countered: number
+    /** o cliente continuou conversando depois da resposta */
+    continued: number
+    /** a conversa terminou em reunião/contrato */
+    won: number
+    lost: number
+    byTopic: { topic: ObjectionTopic; label: string; total: number; continued: number; won: number; lost: number }[]
+    examples: InsightExample[]
+  }
+}
+
 /* ------------------------------ tempo real ------------------------------ */
 
 export type RealtimeMsg =
   | { type: 'instance'; instanceId: string }
+  | { type: 'agent' }
   | { type: 'message'; conversationId: string }
   | { type: 'conversation'; conversationId: string }
   | { type: 'lead' }

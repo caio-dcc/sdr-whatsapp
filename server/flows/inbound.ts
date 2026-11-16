@@ -1,10 +1,12 @@
 import { addMessage, convRaw, createConversation, createLead, findConversation, getConversation, getInstance, leadByPhone, listInstances, listMessages, logEvent, messageExists, operationSettings, patchConversation, setLeadStatus } from '../repo'
 import { digits, normalizePhone } from '../util'
 import * as wa from '../whatsapp/manager'
+import { fileOf } from '../whatsapp/media'
 import type { Incoming } from '../whatsapp/manager'
 import { classifyReply } from './classify'
 import { confirmText, reAskText, respond, sendFixed } from './converse'
 import { finishConversation } from './outcome'
+import { scheduleAssess, touchReplyTime } from './triage'
 
 /** junta mensagens seguidas do cliente: só responde depois de `debounceSeconds` de silêncio */
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -36,11 +38,14 @@ export async function onIncoming(m: Incoming) {
   }
 
   const text = m.text || (m.kind === 'audio' ? '(áudio — o agente não ouve áudios)' : m.kind === 'image' ? '(imagem)' : '(mensagem sem texto)')
-  addMessage({ conversationId: conv.id, direction: 'in', author: 'lead', kind: m.kind, text, waId: m.waId, ts: m.ts })
+  const msgId = addMessage({ conversationId: conv.id, direction: 'in', author: 'lead', kind: m.kind, text, waId: m.waId, ts: m.ts, media: m.media })
+  if (m.media) void fileOf(msgId).catch(() => undefined) // guarda uma cópia agora: o WhatsApp apaga a mídia do servidor depois de um tempo
   const raw = convRaw(conv.id)
   patchConversation(conv.id, { unanswered: 0, nextActionAt: null, ...(m.lid && !raw?.lid ? { lid: m.lid } : {}), ...(raw && !raw.first_reply_at ? { firstReplyAt: m.ts } : {}) })
   setLeadStatus(conv.leadId, 'replied')
   void wa.markRead(conv.instanceId ?? m.instanceId, m.key)
+  touchReplyTime(conv.id) // "demora para responder" (sem IA)
+  if (!conv.imported) scheduleAssess(conv.id) // hostilidade, entendimento e triagem (agrupa respostas seguidas)
 
   // conversa encerrada que recebe resposta: só volta se a falha foi "sem resposta"; recusas e pedidos de parada ficam encerrados
   if (conv.mode === 'closed') {

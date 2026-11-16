@@ -1,14 +1,14 @@
-import { DOC_SLOTS, type Conversation, type Instance, type Lead } from '@shared/types'
+import { DOC_SLOTS, MANUAL_KINDS, MANUAL_TONES, type Conversation, type ManualProspect, type Instance, type Lead } from '@shared/types'
 import { docContents } from '../repo'
-import { clip } from '../util'
+import { clip, fold } from '../util'
 import { fmtBr } from '../flows/schedule'
 
 const PER_DOC = 7000
 const TOTAL_DOCS = 26_000
 
-/** documentos das 3 entradas da instância, com teto de tamanho (o excedente é cortado, nunca quebra o prompt) */
-function docsSection(instanceId: string) {
-  const docs = docContents(instanceId)
+/** documentos das 3 entradas do agente, com teto de tamanho (o excedente é cortado, nunca quebra o prompt) */
+function docsSection(agentId: string | null) {
+  const docs = docContents(agentId)
   let budget = TOTAL_DOCS
   const parts: string[] = []
   for (const s of DOC_SLOTS) {
@@ -27,11 +27,36 @@ function docsSection(instanceId: string) {
   return parts.length ? parts.join('\n\n') : '(nenhum documento cadastrado: use bom senso e as regras acima)'
 }
 
+/** informações do card do Bitrix que o webhook entregou (campo → valor) */
+export const cardOf = (lead: Lead): Record<string, string> => {
+  const c = (lead.data as { card?: unknown }).card
+  if (!c || typeof c !== 'object') return {}
+  return Object.fromEntries(Object.entries(c as Record<string, unknown>).filter(([, v]) => typeof v === 'string' && v).map(([k, v]) => [k, String(v)]))
+}
+
+/** troca {{Campo}} pelo valor do card do lead (sem diferenciar maiúsculas/acentos); campo sem valor vira "(não informado)" */
+export function fillCard(text: string, card: Record<string, string>) {
+  const by = new Map(Object.entries(card).map(([k, v]) => [fold(k).trim(), v]))
+  return text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, k: string) => by.get(fold(k).trim()) ?? '(não informado)')
+}
+
+/** prospecção manual do lead (finalidade, tom, empresa e instrução escritas pela equipe) */
+export const manualOf = (lead: Lead): ManualProspect | null => {
+  const m = (lead.data as { manual?: Partial<ManualProspect> }).manual
+  return m && typeof m === 'object' && typeof m.instruction === 'string' ? (m as ManualProspect) : null
+}
+
 export function compilePrompt(inst: Instance, o: { lead: Lead; conversation: Conversation; instruction?: string; summary?: string }) {
   const { agent } = inst
   const name = agent.name.trim() || 'Ana'
-  const company = agent.company.trim() || 'nossa empresa'
   const lead = o.lead
+  const manual = manualOf(lead)
+  const company = manual?.company?.trim() || agent.company.trim() || 'nossa empresa'
+  const card = cardOf(lead)
+  const kindLabel = MANUAL_KINDS.find((k) => k.value === manual?.kind)?.label
+  const toneLabel = MANUAL_TONES.find((t) => t.value === manual?.tone)?.label
+  const manualBlock = manual ? `\n# Prospecção manual (pedida pela equipe: siga esta finalidade e este tom nesta conversa)\n- Finalidade: ${kindLabel ?? manual.kind}\n- Tom de voz: ${toneLabel ?? manual.tone}\n- Instrução: ${fillCard(manual.instruction, card)}\n` : ''
+  const cardLines = Object.entries(card).map(([k, v]) => `- ${k}: ${clip(v, 300)}`)
   const known = [lead.name ? `nome: ${lead.name}` : null, lead.cpf ? 'CPF: já informado (use a ferramenta, não repita o número)' : 'CPF: ainda não informado', ...Object.entries(lead.data).filter(([, v]) => typeof v === 'string' && v).map(([k, v]) => `${k}: ${clip(String(v), 120)}`)].filter(Boolean)
   return `Você é ${name}, SDR (pré-vendas) de ${company}, conversando com um cliente pelo WhatsApp.
 
@@ -56,9 +81,9 @@ export function compilePrompt(inst: Instance, o: { lead: Lead; conversation: Con
 
 # Cliente
 ${known.length ? known.map((k) => `- ${k}`).join('\n') : '- (sem dados ainda)'}
-${agent.extra.trim() ? `\n# Instruções extras desta instância\n${agent.extra.trim()}\n` : ''}${o.summary ? `\n# Resumo do que já foi conversado\n${o.summary}\n` : ''}
-# Material de treinamento desta instância (siga o espírito, não copie literalmente)
-${docsSection(inst.id)}
+${manualBlock}${cardLines.length ? `\n# Informações do card deste cliente no Bitrix (use para personalizar a abordagem; não invente nada além disto)\n${cardLines.join('\n')}\n` : ''}${agent.extra.trim() ? `\n# Instruções extras deste agente\n${fillCard(agent.extra.trim(), card)}\n` : ''}${o.summary ? `\n# Resumo do que já foi conversado\n${o.summary}\n` : ''}
+# Material de treinamento deste agente (siga o espírito, não copie literalmente)
+${docsSection(inst.agentId)}
 
 # Agora
 Data e hora atuais: ${fmtBr(Date.now())} (horário de Brasília).${o.instruction ? `\nInstrução interna: ${o.instruction}` : ''}`

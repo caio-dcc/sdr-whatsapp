@@ -95,8 +95,8 @@ export function ReportView() {
               <Kpi label="Prospectadas" value={r.totals.contacted} hint={`${r.totals.leads} leads novos`} />
               <Kpi label="Responderam" value={r.totals.replied} hint={`${pct(r.totals.replyRate)} das prospectadas`} />
               <Kpi label="Confirmaram" value={r.totals.confirmed} hint="Disseram “Sim” à identidade" />
-              <Kpi label="Concluídas" value={r.totals.success} color="teal" hint={`${pct(r.totals.successRate)} das encerradas`} />
-              <Kpi label="Reuniões" value={r.totals.meetings} color="teal" hint={`${r.totals.contracts} quiseram fechar contrato`} />
+              <Kpi label="Concluídas" value={r.totals.success} color="brand" hint={`${pct(r.totals.successRate)} das encerradas`} />
+              <Kpi label="Reuniões" value={r.totals.meetings} color="brand" hint={`${r.totals.contracts} quiseram fechar contrato`} />
               <Kpi label="Falhas" value={r.totals.failed} color="red" hint={`${r.totals.handoffs} passaram para humano`} />
             </SimpleGrid>
             <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
@@ -110,7 +110,7 @@ export function ReportView() {
                 Evolução por dia
               </Text>
               {chart.length ? (
-                <BarChart h={260} data={chart} dataKey="dia" series={[{ name: 'Prospectadas', color: 'gray.6' }, { name: 'Concluídas', color: 'teal.6' }, { name: 'Falhas', color: 'red.6' }]} withLegend tickLine="y" />
+                <BarChart h={260} data={chart} dataKey="dia" series={[{ name: 'Prospectadas', color: 'gray.6' }, { name: 'Concluídas', color: 'brand.6' }, { name: 'Falhas', color: 'red.6' }]} withLegend tickLine="y" />
               ) : (
                 <Text size="sm" c="dimmed">
                   Sem atividade no período.

@@ -1,5 +1,6 @@
 import type { Instance } from '@shared/types'
-import { createConversation, activeConversationForLead, addMessage, deleteConversation, getInstance, getLead, listInstances, logEvent, operationSettings, pendingLeads, setLeadStatus, getConversation } from '../repo'
+import { manualOf } from '../agent/prompt'
+import { createConversation, activeConversationForLead, addMessage, deleteConversation, getAgent, getInstance, getLead, hookInstanceIds, leadAgentId, listInstances, logEvent, operationSettings, pendingLeads, setLeadStatus, getConversation } from '../repo'
 import { errMsg, rand, sleep } from '../util'
 import * as wa from '../whatsapp/manager'
 import { confirmText, inBusinessHours, sendFixed } from './converse'
@@ -14,14 +15,17 @@ const queue: string[] = []
 let running = false
 
 /** número que vai iniciar a próxima conversa: conectado, ligado, com agente ativo e abaixo do limite diário */
-export function pickInstance(exclude: string[] = []): Instance | null {
+export function pickInstance(exclude: string[] = [], agentId?: string | null, allowed: string[] = []): Instance | null {
   const limit = operationSettings().dailyLimitPerNumber
   return (
     listInstances()
-      .filter((n) => n.enabled && n.agent.enabled && n.status === 'open' && !exclude.includes(n.id) && wa.isOpen(n.id) && (limit <= 0 || n.sentToday < limit))
+      .filter((n) => n.enabled && n.agent.enabled && (!agentId || n.agentId === agentId) && (!allowed.length || allowed.includes(n.id)) && n.status === 'open' && !exclude.includes(n.id) && wa.isOpen(n.id) && (limit <= 0 || n.sentToday < limit))
       .sort((a, b) => a.sentToday - b.sentToday || a.priority - b.priority)[0] ?? null
   )
 }
+
+/** prospecção manual pode citar outra empresa só nesta conversa */
+const withCompany = (inst: Instance, company?: string): Instance => (company?.trim() ? { ...inst, agent: { ...inst.agent, company: company.trim() } } : inst)
 
 export function enqueueLead(leadId: string) {
   if (queue.includes(leadId)) return
@@ -43,7 +47,8 @@ async function work() {
         return 'error' as const
       })
       // sem número / fora do horário: volta a "novo"; o agendador tenta de novo
-      if (outcome === 'retry' || outcome === 'error') setLeadStatus(leadId, 'new')
+      if (outcome === 'retry' || outcome === 'error' || outcome === 'wait') setLeadStatus(leadId, 'new')
+      if (outcome === 'wait') continue
       if (outcome === 'retry') {
         for (const id of queue.splice(0)) setLeadStatus(id, 'new')
         break
@@ -58,17 +63,25 @@ async function work() {
   }
 }
 
-type Result = 'sent' | 'retry' | 'skipped' | 'error'
+/** wait: os números deste lead (do webhook ou do agente pedido) não estão disponíveis agora (não trava os leads de outros agentes) */
+type Result = 'sent' | 'retry' | 'wait' | 'skipped' | 'error'
 
 async function contactLead(leadId: string): Promise<Result> {
   const lead = getLead(leadId)
   if (!lead || lead.status !== 'queued') return 'skipped'
   if (activeConversationForLead(lead.id)) return 'skipped'
   if (!inBusinessHours()) return 'retry'
+  const agentId = leadAgentId(lead.id) // agente pedido explicitamente na requisição (?agent=), se houve
+  const allowed = hookInstanceIds(lead.id) // números escolhidos no webhook/funil/etapa de origem (vazio = qualquer)
 
   const tried: string[] = []
   for (let attempt = 0; attempt < 4; attempt++) {
-    const inst = pickInstance(tried)
+    const inst = pickInstance(tried, agentId, allowed)
+    if (!inst && (agentId || allowed.length) && !tried.length) {
+      const who = agentId ? `do agente “${getAgent(agentId)?.label}”` : 'escolhido(s) neste webhook'
+      logEvent('first_contact', `Nenhum número ${who} conectado (ou todos no limite diário): o lead de ${lead.name ?? lead.phone} espera na fila.`, { level: 'warn' })
+      return 'wait'
+    }
     if (!inst) {
       logEvent('first_contact', tried.length ? 'Todos os números conectados falharam neste contato: o lead volta para a fila.' : 'Nenhum número conectado (ou todos no limite diário): o contato fica na fila.', { level: 'warn' })
       return 'retry'
@@ -89,7 +102,7 @@ async function contactLead(leadId: string): Promise<Result> {
     const conv = createConversation({ leadId: lead.id, instanceId: inst.id, jid: resolved.jid, lid: resolved.lid })
     addMessage({ conversationId: conv.id, direction: 'out', author: 'system', kind: 'other', text: `Prospecção iniciada pelo número "${inst.label}"${inst.phone ? ` (+${inst.phone})` : ''}.` })
     try {
-      await sendFixed(conv.id, confirmText(getInstance(inst.id) ?? inst, lead.name))
+      await sendFixed(conv.id, confirmText(withCompany(getInstance(inst.id) ?? inst, manualOf(lead)?.company), lead.name))
     } catch (e) {
       // nada foi enviado: remove a conversa e o lead pula para o próximo número
       if (!getConversation(conv.id)?.lastMessagePreview) deleteConversation(conv.id)

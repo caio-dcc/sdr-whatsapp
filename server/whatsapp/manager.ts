@@ -5,8 +5,9 @@ import QRCode from 'qrcode'
 import type { Instance } from '@shared/types'
 import { AUTH_DIR } from '../config'
 import { emit } from '../bus'
-import { getInstance, importChats, jidForLid, listInstances, logEvent, rememberLid, setInstanceStatus, type HistoryChat } from '../repo'
+import { getInstance, importChats, jidForLid, listInstances, logEvent, rememberLid, setInstanceStatus, type HistoryChat, type MediaDesc } from '../repo'
 import { errMsg, sleep } from '../util'
+import { describe } from './media'
 
 /*
  * Uma sessão Baileys por instância (número). O servidor mantém todas conectadas, reconecta sozinho e avisa o resto
@@ -22,6 +23,8 @@ export interface Incoming {
   pushName: string | null
   kind: 'text' | 'audio' | 'image' | 'other'
   text: string
+  /** como baixar o áudio/imagem/figurinha (null = sem mídia) */
+  media?: MediaDesc | null
   ts: number
   key: unknown
 }
@@ -62,10 +65,18 @@ export function view(n: Instance): Instance {
 export const viewAll = () => listInstances().map(view)
 
 /** texto legível de qualquer tipo de mensagem (mídia vira rótulo) */
-function parseContent(m: Record<string, any> | null | undefined): { kind: Incoming['kind']; text: string } | null {
+function parseContent(m: Record<string, any> | null | undefined): { kind: Incoming['kind']; text: string; media: MediaDesc | null } | null {
+  const r = parseText(m)
+  return r ? { ...r, media: m ? describe(unwrap(m)) : null } : null
+}
+const unwrap = (m: Record<string, any>): Record<string, any> => {
+  const inner = m.ephemeralMessage?.message ?? m.viewOnceMessage?.message ?? m.viewOnceMessageV2?.message ?? m.documentWithCaptionMessage?.message
+  return inner ? unwrap(inner) : m
+}
+function parseText(m: Record<string, any> | null | undefined): { kind: Incoming['kind']; text: string } | null {
   if (!m) return null
   const inner = m.ephemeralMessage?.message ?? m.viewOnceMessage?.message ?? m.viewOnceMessageV2?.message ?? m.documentWithCaptionMessage?.message
-  if (inner) return parseContent(inner)
+  if (inner) return parseText(inner)
   if (m.conversation) return { kind: 'text', text: m.conversation }
   if (m.extendedTextMessage?.text) return { kind: 'text', text: m.extendedTextMessage.text }
   if (m.imageMessage) return { kind: 'image', text: m.imageMessage.caption ?? '' }
@@ -117,6 +128,7 @@ async function handleUpsert(s: Session, baileys: any, upsert: { messages: any[];
         pushName: m.pushName ?? null,
         kind: parsed.kind,
         text: parsed.text,
+        media: parsed.media,
         ts: (Number(m.messageTimestamp) || Math.floor(Date.now() / 1000)) * 1000,
         key: m.key,
       })
@@ -164,7 +176,7 @@ function handleHistory(s: Session, h: { contacts?: any[]; messages?: any[]; lidP
       for (const j of [remote!, alt, pn]) if (j && isUser(j) && !chat.jids.includes(j)) chat.jids.push(j)
       chat.lid ??= lid
       chat.name ??= names.get(remote!) ?? (pn ? names.get(pn) : undefined) ?? (!m.key.fromMe ? m.pushName : undefined) ?? null
-      chat.messages.push({ waId: String(m.key.id), fromMe: !!m.key.fromMe, kind: parsed.kind, text: parsed.text, ts: tsOf(m.messageTimestamp) })
+      chat.messages.push({ waId: String(m.key.id), fromMe: !!m.key.fromMe, kind: parsed.kind, text: parsed.text, ts: tsOf(m.messageTimestamp), media: parsed.media })
     }
     if (!chats.size) return
     const r = importChats(s.instanceId, [...chats.values()])
@@ -258,6 +270,12 @@ export async function connect(instanceId: string): Promise<void> {
           sess.stopping = true
           return setInstanceStatus(instanceId, 'disconnected', { error: 'Sessão aberta em outro lugar (conexão substituída).' })
         }
+        if (code === baileys.DisconnectReason.restartRequired) {
+          // 515: esperado logo após ler o QR/código; reinicia o soquete em silêncio, sem tratar como queda
+          setInstanceStatus(instanceId, 'connecting')
+          void connect(instanceId)
+          return
+        }
         sess.disconnectedSince ??= Date.now()
         setInstanceStatus(instanceId, 'connecting', { error: `Desconectado (código ${code ?? '?'}); tentando reconectar…` })
         scheduleReconnect(sess)
@@ -335,10 +353,10 @@ export async function resolveJid(instanceId: string, phone: string): Promise<{ j
   return { jid: r.jid as string, lid: (r.lid as string | undefined) ?? null }
 }
 
-export async function typing(instanceId: string, jid: string, ms: number) {
+export async function typing(instanceId: string, jid: string, ms: number, presence: 'composing' | 'recording' = 'composing') {
   const sock = open(instanceId)
   try {
-    await sock.sendPresenceUpdate('composing', jid)
+    await sock.sendPresenceUpdate(presence, jid)
     await sleep(ms)
     await sock.sendPresenceUpdate('paused', jid)
   } catch {
@@ -355,6 +373,10 @@ export async function markRead(instanceId: string, key: unknown) {
 }
 
 export const sendText = async (instanceId: string, jid: string, text: string) => ((await open(instanceId).sendMessage(jid, { text }))?.key?.id as string | undefined) ?? null
+
+/** envia um áudio como mensagem de voz (ogg/opus) */
+export const sendVoice = async (instanceId: string, jid: string, audio: Buffer, seconds?: number) =>
+  ((await open(instanceId).sendMessage(jid, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, ...(seconds ? { seconds } : {}) }))?.key?.id as string | undefined) ?? null
 
 /** inicia as sessões que já têm credenciais salvas (sem pedir QR) */
 export async function boot() {

@@ -10,6 +10,7 @@ import { api } from '@/lib/api'
 import { dayjs, fullDay, hm, phoneFmt } from '@/lib/format'
 import { useMe, useMeetings } from '@/lib/queries'
 import { ClientList } from './ClientList'
+import { PerformancePanel } from './PerformancePanel'
 
 const WEEK = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
 const firstName = (n: string | null) => (n ? n.split(' ')[0] : 'Sem vendedor')
@@ -38,12 +39,12 @@ const Cell = memo(function Cell({ day, inMonth, today, selected, items, onPick }
         )}
       </Group>
       {names.slice(0, 2).map((n) => (
-        <Text key={n} size="10px" c="dimmed" truncate>
+        <Text key={n} size="calc(10px + 0.1rem)" c="dimmed" truncate>
           {n}
         </Text>
       ))}
       {names.length > 2 && (
-        <Text size="10px" c="dimmed">
+        <Text size="calc(10px + 0.1rem)" c="dimmed">
           +{names.length - 2}
         </Text>
       )}
@@ -124,6 +125,7 @@ export function CalendarView() {
             return <Cell key={k} day={k} inMonth={d.month() === month.month()} today={k === today} selected={k === selected} items={byDay.get(k) ?? []} onPick={setSelected} />
           })}
         </div>
+        <PerformancePanel />
       </Stack>
 
       <Stack className="min-w-0 flex-[2] lg:h-full lg:min-h-0" gap="sm">
@@ -138,13 +140,13 @@ export function CalendarView() {
         {grouped.map(([name, list]) => (
           <Stack key={name} gap={6}>
             <Group gap="xs">
-              <Avatar size={24} color="teal" variant="light">
+              <Avatar size={24} color="brand" variant="light">
                 {name.slice(0, 1)}
               </Avatar>
               <Text fw={600} size="sm">
                 {name}
               </Text>
-              <Badge size="xs" variant="light" color="gray">
+              <Badge size="xs">
                 {list.length}
               </Badge>
             </Group>
@@ -156,8 +158,8 @@ export function CalendarView() {
                       <Text size="sm" fw={700}>
                         {hm(m.startTs)}–{hm(m.endTs)}
                       </Text>
-                      {m.status === 'done' && <Badge size="xs" color="teal">Realizada</Badge>}
-                      {m.status === 'scheduled' && m.startTs < Date.now() && <Badge size="xs" color="yellow" variant="light">Pendente de baixa</Badge>}
+                      {m.status === 'done' && <Badge size="xs" color="brand">Realizada</Badge>}
+                      {m.status === 'scheduled' && m.startTs < Date.now() && <Badge size="xs" color="yellow">Pendente de baixa</Badge>}
                     </Group>
                     <Text size="sm" truncate>
                       {m.leadName ?? phoneFmt(m.leadPhone)}
@@ -175,7 +177,7 @@ export function CalendarView() {
                   {me?.canTakeover && m.status === 'scheduled' && (
                     <Group gap={2} wrap="nowrap">
                       <Tooltip label="Marcar como realizada">
-                        <ActionIcon variant="subtle" color="teal" onClick={() => mark(m, 'done')} aria-label="Realizada">
+                        <ActionIcon variant="subtle" color="brand" onClick={() => mark(m, 'done')} aria-label="Realizada">
                           <IconCheck size={16} />
                         </ActionIcon>
                       </Tooltip>

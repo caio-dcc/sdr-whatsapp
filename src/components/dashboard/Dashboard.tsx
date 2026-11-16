@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Group, Panel, Separator, useDefaultLayout, type LayoutStorage } from 'react-resizable-panels'
-import { Center, Loader } from '@mantine/core'
+import { Loading } from '@/components/Loading'
 import { ChatPanel } from './ChatPanel'
 import { FinishedPanel, RunningPanel } from './ConversationLists'
 import { InstancesPanel } from './InstancesPanel'
@@ -70,11 +70,7 @@ export function Dashboard() {
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   if (!mounted) {
-    return (
-      <Center h="100%">
-        <Loader size="sm" />
-      </Center>
-    )
+    return <Loading fill />
   }
   return <Quadrants />
 }

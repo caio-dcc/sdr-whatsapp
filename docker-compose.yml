@@ -1,0 +1,78 @@
+# Subir:            docker compose up -d --build
+# Com HTTPS/domínio: docker compose --profile https up -d --build   (define DOMAIN no .env)
+# Logs:             docker compose logs -f app
+#
+# Dados que NÃO podem ser perdidos (faça backup dos volumes):
+#   appdata -> /data do app: banco atual (SQLite) e sessões do WhatsApp (wa-auth/ — perder = escanear QR de novo)
+#   pgdata  -> PostgreSQL
+
+name: operacao-sdr
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-operacao}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: ${POSTGRES_DB:-operacao}
+      TZ: America/Sao_Paulo
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # roda só na 1ª criação do volume: cria as tabelas (docs/MODELAGEM.md)
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # só na própria máquina (túnel SSH / DBeaver); nunca exponha o Postgres na internet
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+  app:
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+      TZ: America/Sao_Paulo
+      # Reservado para a migração do SQLite para o PostgreSQL (o app ainda grava no SQLite de /data).
+      DATABASE_URL: postgres://${POSTGRES_USER:-operacao}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-operacao}
+    volumes:
+      - appdata:/data
+    ports:
+      # com o perfil https o Caddy é a porta pública; sem ele, publique 3200 (interface) e 4120 (WebSocket)
+      - "${APP_BIND:-127.0.0.1}:3200:3200"
+      - "${APP_BIND:-127.0.0.1}:4120:4120"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN:?Defina DOMAIN no .env para usar o perfil https}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+
+volumes:
+  appdata:
+  pgdata:
+  caddy_data:
+  caddy_config:

@@ -1,7 +1,7 @@
 'use client'
 
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
-import type { AllSettings, Collaborator, ConversationDetail, DashboardData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
+import type { Agent, AgentHookLink, AllSettings, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
 import { api, ApiError } from './api'
 
 export const qk = {
@@ -13,6 +13,7 @@ export const qk = {
   collaborators: ['collaborators'] as const,
   settings: ['settings'] as const,
   docs: (id: string) => ['docs', id] as const,
+  agents: ['agents'] as const,
 }
 
 const DEFAULT_ME: Me = { id: 'admin', name: 'Administrador', admin: true, canTakeover: true, canUploadDocs: true, canViewReports: true }
@@ -38,17 +39,17 @@ export const useMeetings = (from: number, to: number) => useQuery({ queryKey: qk
 export const useReport = (from: number, to: number, instanceId?: string, enabled = true) =>
   useQuery({ queryKey: qk.report(from, to, instanceId), queryFn: () => api<ReportData>(`/report?from=${from}&to=${to}${instanceId ? `&instanceId=${instanceId}` : ''}`), enabled, placeholderData: keepPreviousData })
 
-export interface ClientRow {
-  id: string
-  phone: string
-  name: string | null
-  status: string
-  source: string
-  createdAt: number
-}
+export const useInsights = (from: number, to: number, enabled = true) =>
+  useQuery({ queryKey: ['insights', from, to], queryFn: () => api<InsightsData>(`/insights?from=${from}&to=${to}`), enabled, placeholderData: keepPreviousData, staleTime: 30_000, refetchInterval: 120_000 })
 
-/** todos os clientes (leads); atualiza quando chega lead novo (o painel é invalidado junto) */
-export const useClients = () => useQuery({ queryKey: ['clients'], queryFn: () => api<ClientRow[]>('/leads/all'), staleTime: 30_000, refetchInterval: 60_000 })
+/** clientes do Bitrix com conversa concluída/fracassada; atualiza a cada minuto */
+export const useClients = () => useQuery({ queryKey: ['clients'], queryFn: () => api<Conversation[]>('/clients/finished'), staleTime: 30_000, refetchInterval: 60_000 })
+
+/** webhooks em que o agente prospecta (participação, peso, funil/etapa) */
+export const useAgentHooks = (agentId: string | null, enabled = true) =>
+  useQuery({ queryKey: ['agent-hooks', agentId], queryFn: () => api<AgentHookLink[]>(`/agents/${agentId}/hooks`), enabled: !!agentId && enabled, staleTime: 10_000 })
+
+export const useAgents = () => useQuery({ queryKey: qk.agents, queryFn: () => api<Agent[]>('/agents'), staleTime: 30_000 })
 
 export const useCollaborators =(enabled = true) => useQuery({ queryKey: qk.collaborators, queryFn: () => api<Collaborator[]>('/collaborators'), enabled })
 export const useSettings = (enabled = true) => useQuery({ queryKey: qk.settings, queryFn: () => api<AllSettings>('/settings'), enabled })
@@ -70,7 +71,11 @@ export function onRealtime(client: QueryClient, batch: RealtimeMsg[]) {
     if (m.type === 'meeting') void client.invalidateQueries({ queryKey: ['meetings'] })
     if (m.type === 'collaborator') void client.invalidateQueries({ queryKey: qk.collaborators })
     if (m.type === 'settings') void client.invalidateQueries({ queryKey: qk.settings })
-    if (m.type === 'instance') void client.invalidateQueries({ queryKey: ['docs', m.instanceId] })
+    if (m.type === 'agent') {
+      dash = true
+      void client.invalidateQueries({ queryKey: qk.agents })
+      void client.invalidateQueries({ queryKey: ['docs'] })
+    }
   }
   if (dash) void client.invalidateQueries({ queryKey: qk.dashboard })
   for (const id of convs) void client.invalidateQueries({ queryKey: qk.conversation(id) })

@@ -22,6 +22,8 @@ globalThis.fetch = (async (url: string) => {
 }) as typeof fetch
 repo.setSetting('bitrix', { ...repo.DEFAULT_BITRIX, webhookUrl: 'https://x.bitrix24.com.br/rest/1/abc123/' })
 const hook = { id: 'h1', name: 'Teste', token: 't', enabled: true, prospectStageId: '', destination: null }
+const hookLead = { ...hook, prospectStageId: 'lead:NEW' }
+const hookDeal = { ...hook, prospectStageId: 'deal:C2:NEW' }
 
 const ev = (event: string, id: string) => ({ event, data: { FIELDS: { ID: id } } })
 
@@ -32,15 +34,22 @@ describe('webhook de saída do Bitrix', () => {
     assert.ok(!isBitrixEvent({ phone: '1' }))
   })
   it('lead: lê o celular (prefere MOBILE) e o nome', async () => {
-    const r = await leadFromBitrixEvent(ev('ONCRMLEADADD', '5'), hook)
+    const r = await leadFromBitrixEvent(ev('ONCRMLEADADD', '5'), hookLead)
     assert.equal(r.lead?.phone, '5531999991234')
     assert.equal(r.lead?.name, 'Maria Souza')
     assert.equal(r.lead?.bitrixRef, 'lead:5')
   })
   it('negócio: pega o telefone do contato vinculado', async () => {
-    const r = await leadFromBitrixEvent(ev('ONCRMDEALADD', '9'), hook)
+    const r = await leadFromBitrixEvent(ev('ONCRMDEALADD', '9'), hookDeal)
     assert.equal(r.lead?.phone, '5511988887777')
     assert.equal(r.lead?.name, 'João Lima')
+  })
+  it('sem funil/etapa configurados o webhook não dispara nada', async () => {
+    for (const e of [ev('ONCRMLEADADD', '5'), ev('ONCRMDEALADD', '9'), ev('ONCRMCONTACTADD', '77')]) {
+      const r = await leadFromBitrixEvent(e, hook)
+      assert.equal(r.lead, undefined)
+      assert.match(r.ignored!, /não tem funil\/etapa/)
+    }
   })
   it('filtro de etapa ignora o que está fora', async () => {
     const r = await leadFromBitrixEvent(ev('ONCRMDEALADD', '9'), { ...hook, prospectStageId: 'C2:PROSPECTAR' })

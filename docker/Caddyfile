@@ -1,0 +1,14 @@
+# HTTPS automático (Let's Encrypt) para o DOMAIN definido no .env. O DNS do domínio precisa apontar para a VPS.
+{$DOMAIN} {
+	encode gzip
+
+	# tempo real (WebSocket) vai direto ao servidor Node
+	handle /ws {
+		reverse_proxy app:4120
+	}
+
+	# interface; /api e /webhook o próprio Next repassa ao servidor
+	handle {
+		reverse_proxy app:3200
+	}
+}

@@ -1,12 +1,15 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Card, CopyButton, Group, Loader, MultiSelect, SegmentedControl, Select, Stack, Switch, Text, TextInput } from '@mantine/core'
-import { IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { ActionIcon, Alert, Badge, Button, Card, CopyButton, Group, MultiSelect, NumberInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
+import { IconAdjustments, IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { BitrixDestination, BitrixPipeline, BitrixSettings, BitrixUser, LeadHook } from '@shared/types'
 import { api } from '@/lib/api'
-import { qk } from '@/lib/queries'
+import { Loading } from '@/components/Loading'
+import { phoneFmt } from '@/lib/format'
+import { qk, useAgents, useDashboard } from '@/lib/queries'
+import { HookWizard, type WizardResult } from './HookWizard'
 import { Section, fail, ok } from './shared'
 
 const REST_OK = /\/rest\/\d+\/\w+/
@@ -26,7 +29,7 @@ function DestinationPicker({ value, onChange, deals, leads, loading, error }: { 
           { value: 'lead', label: 'Lead' },
         ]}
       />
-      {loading && <Loader size="xs" />}
+      {loading && <Loading size="sm" />}
       {error && <Alert color="orange">{error}</Alert>}
       {list && (
         <Group grow align="flex-start">
@@ -39,40 +42,88 @@ function DestinationPicker({ value, onChange, deals, leads, loading, error }: { 
   )
 }
 
+/** números (conexões) que atendem este webhook/funil/etapa: o agente é o de cada número */
+function NumbersPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const { data: instances = [] } = useDashboard((d) => d.instances)
+  const { data: agents = [] } = useAgents()
+  const agentLabel = (id: string | null) => agents.find((a) => a.id === id)?.label
+  const data = instances.map((i) => ({ value: i.id, label: `${i.label}${i.phone ? ` · ${phoneFmt(i.phone)}` : ''} — ${agentLabel(i.agentId) ?? 'sem agente'}` }))
+  const picked = instances.filter((i) => value.includes(i.id))
+  const noAgent = picked.filter((i) => !i.agent.enabled)
+  const offline = picked.filter((i) => i.status !== 'open')
+  return (
+    <Stack gap={6}>
+      <MultiSelect
+        label="Números que atendem este funil e etapa"
+        description="Quando o card cai na etapa de disparo, o lead é atendido por um destes números, com o agente de cada um (configurado em Conexões de WhatsApp). Cada lead vai para o número com menos envios no dia. Vazio = qualquer número com agente ligado. Para restringir a um agente numa requisição, use ?agent=NomeOuID na URL."
+        data={data}
+        value={value.filter((id) => instances.some((i) => i.id === id))}
+        onChange={onChange}
+        placeholder={value.length ? undefined : 'Qualquer número com agente ligado'}
+        nothingFoundMessage="Nenhum número cadastrado"
+        searchable
+        clearable
+        hidePickedOptions
+      />
+      {noAgent.length > 0 && (
+        <Alert color="orange" p="xs">
+          {noAgent.map((i) => i.label).join(', ')}: sem agente (ou com o agente desligado) — esse número não atende leads. Escolha o agente no card da conexão.
+        </Alert>
+      )}
+      {!noAgent.length && offline.length > 0 && (
+        <Text size="xs" c="dimmed">
+          Desconectado agora: {offline.map((i) => i.label).join(', ')}. Os leads usam os números conectados; se nenhum estiver, esperam na fila.
+        </Text>
+      )}
+    </Stack>
+  )
+}
+
 type HookDraft = Omit<LeadHook, 'url'> & { url?: string }
 let draftSeq = 0
 const strip = (l: HookDraft[]) => JSON.stringify(l.map(({ url: _url, ...r }) => r))
 
 /** webhooks que enviam os números a prospectar; cada um com a etapa que dispara e o funil dos qualificados */
-function HooksSection({ initial, defaults, deals, leads, loading, error, configured }: { initial: LeadHook[]; defaults: BitrixDestination; deals?: BitrixPipeline[]; leads?: BitrixPipeline[]; loading: boolean; error?: string; configured: boolean }) {
+function HooksSection({ initial, defaults, deals, leads, loading, error, configured, syncCalendar }: { initial: LeadHook[]; defaults: BitrixDestination; deals?: BitrixPipeline[]; leads?: BitrixPipeline[]; loading: boolean; error?: string; configured: boolean; syncCalendar: boolean }) {
   const qc = useQueryClient()
   const [list, setList] = useState<HookDraft[]>(initial)
   const [saving, setSaving] = useState(false)
+  const [wizard, setWizard] = useState<string | null>(null) // webhook aberto no assistente
   useEffect(() => setList(initial), [initial])
 
   const stageOptions = useMemo(
     () =>
       [
-        { group: 'Negócios', items: (deals ?? []).flatMap((p) => p.stages.map((st) => ({ value: `deal:${st.id}`, label: `${p.name} — ${st.name}` }))) },
-        { group: 'Leads', items: (leads ?? []).flatMap((p) => p.stages.map((st) => ({ value: `lead:${st.id}`, label: st.name }))) },
+        // um grupo por funil: o nome do funil aparece como cabeçalho e junto da etapa escolhida
+        ...(deals ?? []).map((p) => ({ group: `Negócio · ${p.name}`, items: p.stages.map((st) => ({ value: `deal:${st.id}`, label: `${p.name} — ${st.name}` })) })),
+        ...(leads ?? []).map((p) => ({ group: `Lead · ${p.name}`, items: p.stages.map((st) => ({ value: `lead:${st.id}`, label: `${p.name} — ${st.name}` })) })),
       ].filter((g) => g.items.length),
     [deals, leads],
   )
   const flat = useMemo(() => stageOptions.flatMap((g) => g.items), [stageOptions])
   const patch = (id: string, p: Partial<HookDraft>) => setList((l) => l.map((h) => (h.id === id ? { ...h, ...p } : h)))
-  const add = () => setList((l) => [...l, { id: `new-${++draftSeq}`, name: `Webhook ${l.length + 1}`, enabled: true, prospectStageId: '', destination: null }])
+  const add = () => setList((l) => [...l, { id: `new-${++draftSeq}`, name: `Webhook ${l.length + 1}`, enabled: true, prospectStageId: '', destination: null, instanceIds: [], cardFields: [] }])
 
-  const save = async () => {
+  const persist = async (next: HookDraft[]) => {
     setSaving(true)
     try {
-      await api('/settings/hooks', { method: 'PUT', body: list.map((h) => ({ id: h.id.startsWith('new-') ? undefined : h.id, name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination })) })
+      await api('/settings/hooks', { method: 'PUT', body: next.map((h) => ({ id: h.id.startsWith('new-') ? undefined : h.id, name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination, instanceIds: h.instanceIds, cardFields: h.cardFields })) })
       await qc.invalidateQueries({ queryKey: qk.settings })
+      await qc.invalidateQueries({ queryKey: ['agent-hooks'] })
       ok('Webhooks salvos.')
     } catch (e) {
       fail(e)
+      throw e
     } finally {
       setSaving(false)
     }
+  }
+  const save = () => void persist(list).catch(() => undefined)
+  /** conclui o assistente: aplica as escolhas ao webhook e salva (as informações do card passam a aparecer no agente) */
+  const applyWizard = async (id: string, r: WizardResult) => {
+    const next = list.map((h) => (h.id === id ? { ...h, ...r } : h))
+    setList(next)
+    await persist(next)
   }
   const regen = async (h: HookDraft) => {
     try {
@@ -84,11 +135,13 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
     }
   }
   const dirty = strip(list) !== strip(initial)
+  const missingStage = list.some((h) => h.enabled && !h.prospectStageId)
 
   return (
-    <Section title="Webhooks de entrada (números a prospectar)" desc="Cada webhook recebe os eventos de saída do Bitrix, lê o telefone do lead/contato e o número da operação inicia a conversa. Defina qual etapa dispara e para qual funil vai o card quando o lead for qualificado.">
+    <Section tour="bx-hooks" title="Webhooks de entrada (números a prospectar)" desc="Cada webhook recebe os eventos de saída do Bitrix, lê o telefone do lead/contato e o número da operação inicia a conversa. Defina qual etapa dispara e para qual funil vai o card quando o lead for qualificado.">
       {list.map((h) => {
         const custom = h.destination !== null
+        const first = h.id === list[0]?.id // o tour aponta para o primeiro webhook
         const stageValue = h.prospectStageId ? (flat.find((i) => i.value === h.prospectStageId)?.value ?? flat.find((i) => i.value.endsWith(`:${h.prospectStageId}`))?.value ?? null) : null
         return (
           <Card key={h.id} withBorder padding="sm" radius="md" bg="var(--mantine-color-dark-6)">
@@ -106,6 +159,7 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
                 </Button>
               </Group>
 
+              <div data-tour={first ? 'hook-url' : undefined}>
               {h.url ? (
                 <Group wrap="nowrap">
                   <TextInput flex={1} readOnly label="URL do webhook de saída (cole no Bitrix)" value={absUrl(h.url)} />
@@ -122,20 +176,44 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
                   Salve para gerar a URL deste webhook.
                 </Alert>
               )}
+              </div>
 
-              <Select
-                label="Prospectar quando o card estiver na etapa"
-                description="Ex.: mover o card para “Prospectar” dispara o contato. Vazio = todo item criado ou atualizado."
-                data={stageOptions}
-                value={stageValue}
-                onChange={(v) => patch(h.id, { prospectStageId: v ?? '' })}
-                clearable
-                searchable
-                placeholder={configured ? 'Qualquer etapa' : 'Salve a conexão com o Bitrix para listar as etapas'}
-                disabled={!configured}
-              />
+              <div data-tour={first ? 'hook-stage' : undefined}>
+                <Text size="sm" fw={500}>
+                  Funil e etapa que disparam o contato <span style={{ color: 'var(--mantine-color-red-6)' }}>*</span>
+                </Text>
+                <Text size="xs" c="dimmed" mb={6}>
+                  O webhook só aciona o agente quando o card cai nesta etapa do funil (ex.: mover para “Prospectar”). Em qualquer outra etapa o evento é ignorado. O assistente também escolhe as informações do card que a IA recebe.
+                </Text>
+                <Group gap="xs" wrap="nowrap" align="center">
+                  <div className="min-w-0 flex-1 rounded-md border border-[var(--mantine-color-dark-4)] px-3 py-1.5">
+                    {h.prospectStageId ? (
+                      <>
+                        <Text size="sm" fw={600} truncate>
+                          {flat.find((i) => i.value === stageValue)?.label ?? h.prospectStageId}
+                        </Text>
+                        <Text size="xs" c="dimmed" truncate>
+                          {h.cardFields.length ? `${h.cardFields.length} informação(ões) do card para a IA: ${h.cardFields.map((f) => f.label).join(', ')}` : 'Nenhuma informação do card escolhida (a IA recebe só nome, telefone e título).'}
+                        </Text>
+                      </>
+                    ) : (
+                      <Text size="sm" c={h.enabled ? 'red' : 'dimmed'}>
+                        {h.enabled ? 'Escolha o funil e a etapa de disparo' : 'Nenhum funil/etapa escolhidos'}
+                      </Text>
+                    )}
+                  </div>
+                  <Button variant={h.prospectStageId ? 'light' : 'filled'} leftSection={<IconAdjustments size={16} />} onClick={() => setWizard(h.id)} disabled={!configured} className="flex-none">
+                    {h.prospectStageId ? 'Alterar' : 'Configurar'}
+                  </Button>
+                </Group>
+                {!configured && (
+                  <Text size="xs" c="dimmed" mt={4}>
+                    Salve a conexão com o Bitrix para listar os funis e etapas.
+                  </Text>
+                )}
+              </div>
 
-              <div>
+              <div data-tour={first ? 'hook-dest' : undefined}>
                 <Text size="sm" fw={500} mb={4}>
                   Funil do card quando o lead for qualificado
                 </Text>
@@ -157,16 +235,34 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
                   </Text>
                 )}
               </div>
+
+              <div data-tour={first ? 'hook-agents' : undefined}>
+                <NumbersPicker value={h.instanceIds} onChange={(v) => patch(h.id, { instanceIds: v })} />
+              </div>
             </Stack>
           </Card>
         )
       })}
+      {list.map((h) => (
+        <HookWizard
+          key={`wiz-${h.id}`}
+          opened={wizard === h.id}
+          onClose={() => setWizard(null)}
+          hook={h}
+          deals={deals}
+          leads={leads}
+          loading={loading}
+          syncCalendar={syncCalendar}
+          renderNumbers={(value, onChange) => <NumbersPicker value={value} onChange={onChange} />}
+          onApply={(r) => applyWizard(h.id, r)}
+        />
+      ))}
       {!list.length && <Alert color="yellow">Nenhum webhook: o sistema não recebe números para prospectar.</Alert>}
       <Group>
         <Button variant="light" leftSection={<IconPlus size={16} />} onClick={add}>
           Adicionar webhook
         </Button>
-        <Button onClick={save} loading={saving} disabled={!dirty}>
+        <Button onClick={save} loading={saving} disabled={!dirty || missingStage}>
           Salvar webhooks
         </Button>
       </Group>
@@ -220,7 +316,7 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
 
   return (
     <Stack>
-      <Section title="Conexão com o Bitrix24 (webhook de entrada)" desc="Permite ao sistema ler leads/contatos, criar os cards qualificados, avisar vendedores e usar o calendário. Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada (permissões: CRM, Usuários, Calendário e Chat/IM).">
+      <Section tour="bx-conn" title="Conexão com o Bitrix24 (webhook de entrada)" desc="Permite ao sistema ler leads/contatos, criar os cards qualificados, avisar vendedores e usar o calendário. Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada (permissões: CRM, Usuários, Calendário e Chat/IM).">
         <Group align="flex-end" wrap="nowrap">
           <TextInput flex={1} label="URL do webhook" placeholder="https://empresa.bitrix24.com.br/rest/1/xxxxxxxxxxxxxxxx/" value={s.webhookUrl} onChange={(e) => set('webhookUrl', e.currentTarget.value)} />
           <Button variant="light" leftSection={<IconPlugConnected size={16} />} loading={testing} disabled={!configured} onClick={test}>
@@ -231,15 +327,15 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
           </Button>
         </Group>
         {who && (
-          <Badge color="teal" variant="light">
+          <Badge color="brand">
             Conectado como {who}
           </Badge>
         )}
       </Section>
 
-      <HooksSection initial={hooks} defaults={defaults} deals={deals.data} leads={leads.data} loading={loading} error={error} configured={saved} />
+      <HooksSection initial={hooks} defaults={defaults} deals={deals.data} leads={leads.data} loading={loading} error={error} configured={saved} syncCalendar={s.syncCalendar} />
 
-      <Section title="Funil padrão dos qualificados" desc="Reunião marcada ou contrato confirmado: o SDR cria o card neste funil e avisa o vendedor no chat do Bitrix. Vale para todo webhook que não tenha funil próprio.">
+      <Section tour="bx-default" title="Funil padrão dos qualificados" desc="Reunião marcada ou contrato confirmado: o SDR cria o card neste funil e avisa o vendedor no chat do Bitrix. Vale para todo webhook que não tenha funil próprio.">
         <DestinationPicker value={defaults} onChange={(d) => setS((p) => ({ ...p, ...d }))} deals={deals.data} leads={leads.data} loading={loading} error={error} />
         <Group>
           <Button onClick={save} loading={saving}>

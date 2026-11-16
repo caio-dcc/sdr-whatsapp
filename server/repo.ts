@@ -1,4 +1,8 @@
 import type {
+  Agent,
+  AgentHookLink,
+  CardField,
+  Triage,
   AgentConfig,
   AgentDocMeta,
   Collaborator,
@@ -24,7 +28,7 @@ import type {
 import { scoreOf } from '@shared/score'
 import { all, db, get, json, run } from './db'
 import { emit } from './bus'
-import { normalizePhone, now, token, uid } from './util'
+import { fold, normalizePhone, now, token, uid } from './util'
 
 /* ------------------------------ configurações ------------------------------ */
 
@@ -76,18 +80,65 @@ export interface HookRec {
   enabled: boolean
   prospectStageId: string
   destination: BitrixDestination | null
+  /** números que atendem este webhook/funil/etapa (vazio = qualquer número com agente ligado) */
+  instanceIds?: string[]
+  /** informações do card entregues à IA ao prospectar */
+  cardFields?: CardField[]
 }
 
 /** lista os webhooks; na 1ª vez cria o "Webhook principal" (aproveitando o token e o filtro antigos, se existirem) */
 export function listHooks(): HookRec[] {
   const stored = getSetting<HookRec[] | null>('hooks', null)
-  if (stored) return stored
+  if (stored) {
+    return stored.map(migrateHook)
+  }
   const legacy = getSetting<{ prospectStageId?: string }>('bitrix', {})
-  const first: HookRec = { id: uid(), name: 'Webhook principal', token: getSecret('lead_webhook_token') || token(24), enabled: true, prospectStageId: legacy.prospectStageId ?? '', destination: null }
+  const first: HookRec = { id: uid(), name: 'Webhook principal', token: getSecret('lead_webhook_token') || token(24), enabled: true, prospectStageId: legacy.prospectStageId ?? '', destination: null, instanceIds: [] }
   setSetting('hooks', [first])
   return [first]
 }
-export const saveHooks = (h: HookRec[]) => setSetting('hooks', h)
+export const saveHooks = (h: HookRec[]) => setSetting('hooks', h.map(({ agents: _a, agentId: _g, ...r }: HookRec & { agents?: unknown; agentId?: unknown }) => ({ ...r, instanceIds: r.instanceIds ?? [], cardFields: r.cardFields ?? [] })))
+
+/** formatos antigos: um agente (agentId) ou agentes em rodízio (agents) viram "os números desses agentes" */
+function migrateHook(h: HookRec & { agents?: { agentId: string; enabled: boolean }[]; agentId?: string | null }): HookRec {
+  const { agents, agentId, ...rest } = h
+  if (rest.instanceIds) return rest
+  const ids = new Set([...(agents ?? []).filter((a) => a.enabled).map((a) => a.agentId), ...(agentId ? [agentId] : [])])
+  return { ...rest, instanceIds: ids.size ? listInstances().filter((i) => i.agentId && ids.has(i.agentId)).map((i) => i.id) : [] }
+}
+
+/** webhooks vistos pelo agente: quais números dele atendem cada funil/etapa */
+export function hooksOfAgent(agentId: string): AgentHookLink[] {
+  const mine = new Set(getAgent(agentId)?.instanceIds ?? [])
+  return listHooks().map((h) => ({
+    hookId: h.id,
+    name: h.name,
+    enabled: h.enabled,
+    prospectStageId: h.prospectStageId,
+    instanceIds: (h.instanceIds ?? []).filter((id) => mine.has(id)),
+    totalInstances: (h.instanceIds ?? []).length,
+    cardFields: h.cardFields ?? [],
+  }))
+}
+/** define, para cada webhook, quais números deste agente o atendem; os números de outros agentes não são tocados */
+export function setAgentHooks(agentId: string, links: { hookId: string; instanceIds: string[] }[]) {
+  const mine = new Set(getAgent(agentId)?.instanceIds ?? [])
+  const want = new Map(links.map((l) => [l.hookId, new Set(l.instanceIds.filter((id) => mine.has(id)))]))
+  saveHooks(
+    listHooks().map((h) => {
+      const chosen = want.get(h.id)
+      if (!chosen) return h
+      return { ...h, instanceIds: [...(h.instanceIds ?? []).filter((id) => !mine.has(id)), ...chosen] }
+    }),
+  )
+}
+/** números permitidos para os leads deste lead (os do webhook de origem); vazio = qualquer número */
+export function hookInstanceIds(leadId: string): string[] {
+  const hookId = get<{ hook_id: string | null }>('SELECT hook_id FROM leads WHERE id = ?', leadId)?.hook_id
+  const ids = hookById(hookId)?.instanceIds ?? []
+  const alive = new Set(listInstances().map((i) => i.id))
+  return ids.filter((id) => alive.has(id))
+}
 export const hookByToken = (t: string) => listHooks().find((h) => h.token === t)
 export const hookById = (id: string | null | undefined) => (id ? listHooks().find((h) => h.id === id) : undefined)
 export const defaultDestination = (): BitrixDestination => {
@@ -96,6 +147,14 @@ export const defaultDestination = (): BitrixDestination => {
 }
 export function setLeadHook(leadId: string, hookId: string) {
   run('UPDATE leads SET hook_id = ? WHERE id = ?', hookId, leadId)
+}
+/** agente que deve atender este lead (definido pelo webhook de origem); null = qualquer */
+export function setLeadAgent(leadId: string, agentId: string | null) {
+  run('UPDATE leads SET agent_id = ? WHERE id = ?', agentId, leadId)
+}
+export const leadAgentId = (leadId: string) => {
+  const id = get<{ agent_id: string | null }>('SELECT agent_id FROM leads WHERE id = ?', leadId)?.agent_id
+  return getAgent(id)?.id ?? null
 }
 /** funil onde o card qualificado deste lead deve cair (o do webhook de origem, senão o padrão) */
 export function destinationForLead(leadId: string): BitrixDestination {
@@ -189,13 +248,71 @@ export function deleteCollaborator(id: string) {
 
 /* ------------------------------ instâncias ------------------------------ */
 
-export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', company: '', extra: '' }
+export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', company: '', extra: '', tts: false, ttsVoice: 'nova' }
 const today = () => new Date().toISOString().slice(0, 10)
+
+/* ------------------------------ agentes ------------------------------ */
+
+const docCountsOf = (agentId: string | null): [number, number, number] => {
+  const docs = agentId ? all<{ slot: number; n: number }>('SELECT slot, COUNT(*) AS n FROM agent_docs WHERE agent_id = ? GROUP BY slot', agentId) : []
+  const count = (s: number) => docs.find((d) => d.slot === s)?.n ?? 0
+  return [count(1), count(2), count(3)]
+}
+const toAgent = (r: any): Agent => ({
+  id: r.id,
+  label: r.label,
+  name: r.name,
+  company: r.company,
+  extra: r.extra,
+  tts: !!r.tts,
+  ttsVoice: r.tts_voice || 'nova',
+  docCounts: docCountsOf(r.id),
+  instanceIds: all<{ id: string }>('SELECT id FROM instances WHERE agent_id = ? ORDER BY priority, created_at', r.id).map((i) => i.id),
+  createdAt: r.created_at,
+})
+export const listAgents = () => all('SELECT * FROM agents ORDER BY label COLLATE NOCASE').map(toAgent)
+export const getAgent = (id: string | null | undefined) => {
+  const r = id ? get('SELECT * FROM agents WHERE id = ?', id) : undefined
+  return r ? toAgent(r) : undefined
+}
+/** acha o agente pelo ID ou, se nao for ID, pelo nome de gestao / nome do SDR (sem acento e sem diferenciar maiusculas) */
+export function resolveAgent(ref: string): Agent | undefined {
+  const t = ref.trim()
+  if (!t) return undefined
+  const byId = getAgent(t)
+  if (byId) return byId
+  const list = listAgents()
+  const f = fold(t)
+  return list.find((a) => fold(a.label) === f) ?? list.find((a) => fold(a.name) === f)
+}
+export function createAgent(p: { label: string; name?: string; company?: string; extra?: string }) {
+  const id = uid()
+  run('INSERT INTO agents (id, label, name, company, extra, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, p.label, p.name?.trim() || DEFAULT_AGENT.name, p.company ?? '', p.extra ?? '', now())
+  emit({ type: 'agent' })
+  return getAgent(id)!
+}
+export function patchAgent(id: string, p: { label?: string; name?: string; company?: string; extra?: string; tts?: boolean; ttsVoice?: string }) {
+  const cur = getAgent(id)
+  if (!cur) return undefined
+  run('UPDATE agents SET label = ?, name = ?, company = ?, extra = ?, tts = ?, tts_voice = ? WHERE id = ?', p.label ?? cur.label, p.name?.trim() || cur.name, p.company ?? cur.company, p.extra ?? cur.extra, +(p.tts ?? cur.tts), p.ttsVoice ?? cur.ttsVoice, id)
+  emit({ type: 'agent' })
+  return getAgent(id)!
+}
+/** remove o agente; webhooks e leads que apontavam para ele passam a "qualquer agente" */
+export function deleteAgent(id: string) {
+  run('UPDATE leads SET agent_id = NULL WHERE agent_id = ?', id)
+  run('DELETE FROM agents WHERE id = ?', id)
+  emit({ type: 'agent' })
+}
+/** garante que exista ao menos um agente (instalacoes novas) */
+export const ensureDefaultAgent = () => listAgents()[0] ?? createAgent({ label: 'Agente SDR' })
+
+/* ------------------------------ instancias ------------------------------ */
 
 const toInstance = (r: any): Instance => {
   const sentToday = r.sent_date === today() ? r.sent_today : 0
-  const docs = all<{ slot: number; n: number }>('SELECT slot, COUNT(*) AS n FROM agent_docs WHERE instance_id = ? GROUP BY slot', r.id)
-  const count = (s: number) => docs.find((d) => d.slot === s)?.n ?? 0
+  const agent = getAgent(r.agent_id)
+  const own = json<Partial<AgentConfig>>(r.agent, {})
   return {
     id: r.id,
     label: r.label,
@@ -207,8 +324,10 @@ const toInstance = (r: any): Instance => {
     lastError: r.last_error,
     lastOpenAt: r.last_open_at,
     createdAt: r.created_at,
-    agent: { ...DEFAULT_AGENT, ...json<Partial<AgentConfig>>(r.agent, {}) },
-    docCounts: [count(1), count(2), count(3)],
+    agentId: agent?.id ?? null,
+    // a chave do numero so vale se ele tem agente; nome, empresa e instrucoes vem do agente
+    agent: { enabled: (own.enabled ?? true) && !!agent, name: agent?.name ?? DEFAULT_AGENT.name, company: agent?.company ?? '', extra: agent?.extra ?? '', tts: agent?.tts ?? false, ttsVoice: agent?.ttsVoice ?? 'nova' },
+    docCounts: agent?.docCounts ?? [0, 0, 0],
     activeConversations: get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE instance_id = ? AND mode != 'closed' AND imported = 0", r.id)?.n ?? 0,
   }
 }
@@ -217,18 +336,31 @@ export const getInstance = (id: string) => {
   const r = get('SELECT * FROM instances WHERE id = ?', id)
   return r ? toInstance(r) : undefined
 }
-export function createInstance(label: string) {
+export function createInstance(label: string, agentId?: string | null) {
   const id = uid()
   const prio = (get<{ m: number }>('SELECT MAX(priority) AS m FROM instances')?.m ?? 0) + 1
-  run('INSERT INTO instances (id, label, priority, agent, created_at) VALUES (?, ?, ?, ?, ?)', id, label, prio, JSON.stringify(DEFAULT_AGENT), now())
+  const agent = getAgent(agentId) ?? ensureDefaultAgent()
+  run('INSERT INTO instances (id, label, priority, agent, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, label, prio, JSON.stringify({ enabled: true }), agent.id, now())
   emit({ type: 'instance', instanceId: id })
+  emit({ type: 'agent' })
   return getInstance(id)!
 }
-export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: Partial<AgentConfig> }) {
+export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: { enabled?: boolean }; agentId?: string | null }) {
+  const row = get<{ agent: string; agent_id: string | null }>('SELECT agent, agent_id FROM instances WHERE id = ?', id)
   const cur = getInstance(id)
-  if (!cur) return undefined
-  run('UPDATE instances SET label = ?, enabled = ?, priority = ?, agent = ? WHERE id = ?', p.label ?? cur.label, +(p.enabled ?? cur.enabled), p.priority ?? cur.priority, JSON.stringify({ ...cur.agent, ...p.agent }), id)
+  if (!row || !cur) return undefined
+  const own = json<Partial<AgentConfig>>(row.agent, {})
+  run(
+    'UPDATE instances SET label = ?, enabled = ?, priority = ?, agent = ?, agent_id = ? WHERE id = ?',
+    p.label ?? cur.label,
+    +(p.enabled ?? cur.enabled),
+    p.priority ?? cur.priority,
+    JSON.stringify({ enabled: p.agent?.enabled ?? own.enabled ?? true }),
+    p.agentId === undefined ? row.agent_id : p.agentId,
+    id,
+  )
   emit({ type: 'instance', instanceId: id })
+  if (p.agentId !== undefined) emit({ type: 'agent' })
   return getInstance(id)!
 }
 export function setInstanceStatus(id: string, status: InstanceStatus, o: { phone?: string | null; error?: string | null } = {}) {
@@ -249,34 +381,36 @@ export function bumpSent(id: string) {
   else run('UPDATE instances SET sent_today = 1, sent_date = ? WHERE id = ?', today(), id)
 }
 export function deleteInstance(id: string) {
+  const hooks = listHooks()
+  if (hooks.some((h) => h.instanceIds?.includes(id))) saveHooks(hooks.map((h) => ({ ...h, instanceIds: (h.instanceIds ?? []).filter((x) => x !== id) })))
   run('DELETE FROM instances WHERE id = ?', id)
   emit({ type: 'instance', instanceId: id })
+  emit({ type: 'agent' })
 }
 
 /* ------------------------------ documentos do agente ------------------------------ */
 
-export const listDocs = (instanceId: string): AgentDocMeta[] =>
-  all('SELECT id, instance_id, slot, name, LENGTH(content) AS chars, uploaded_by, created_at FROM agent_docs WHERE instance_id = ? ORDER BY slot, created_at', instanceId).map((r) => ({
+export const listDocs = (agentId: string): AgentDocMeta[] =>
+  all('SELECT id, agent_id, slot, name, LENGTH(content) AS chars, uploaded_by, created_at FROM agent_docs WHERE agent_id = ? ORDER BY slot, created_at', agentId).map((r) => ({
     id: r.id,
-    instanceId: r.instance_id,
+    agentId: r.agent_id,
     slot: r.slot as DocSlot,
     name: r.name,
     chars: r.chars,
     uploadedBy: r.uploaded_by,
     createdAt: r.created_at,
   }))
-export const docContents = (instanceId: string) => all<{ slot: number; name: string; content: string }>('SELECT slot, name, content FROM agent_docs WHERE instance_id = ? ORDER BY slot, created_at', instanceId)
+export const docContents = (agentId: string | null) => (agentId ? all<{ slot: number; name: string; content: string }>('SELECT slot, name, content FROM agent_docs WHERE agent_id = ? ORDER BY slot, created_at', agentId) : [])
 export const getDocText = (id: string) => get<{ name: string; content: string }>('SELECT name, content FROM agent_docs WHERE id = ?', id)
-export function addDoc(instanceId: string, slot: DocSlot, name: string, content: string, uploadedBy: string) {
+export function addDoc(agentId: string, slot: DocSlot, name: string, content: string, uploadedBy: string) {
   const id = uid()
-  run('INSERT INTO agent_docs (id, instance_id, slot, name, content, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, instanceId, slot, name, content, uploadedBy, now())
-  emit({ type: 'instance', instanceId })
+  run('INSERT INTO agent_docs (id, agent_id, slot, name, content, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, agentId, slot, name, content, uploadedBy, now())
+  emit({ type: 'agent' })
   return id
 }
 export function deleteDoc(id: string) {
-  const d = get<{ instance_id: string }>('SELECT instance_id FROM agent_docs WHERE id = ?', id)
   run('DELETE FROM agent_docs WHERE id = ?', id)
-  if (d) emit({ type: 'instance', instanceId: d.instance_id })
+  emit({ type: 'agent' })
 }
 
 /* ------------------------------ leads ------------------------------ */
@@ -333,6 +467,7 @@ const CONV_SELECT = `SELECT c.*, l.name AS lead_name, l.phone AS lead_phone, l.b
 const toConv = (r: any): Conversation => ({
   id: r.id,
   score: scoreOf({ stage: r.stage, unanswered: r.unanswered, needsHuman: !!r.needs_human, inCount: r.in_count, lastMessageAt: r.last_message_at, hasMeeting: !!r.has_meeting }),
+  traits: r.triage ? { hostility: r.hostility ?? 0, understanding: r.understanding ?? 5, avgReplySeconds: r.avg_reply_sec ?? null, triage: r.triage as Triage } : r.avg_reply_sec != null ? { hostility: 0, understanding: 5, avgReplySeconds: r.avg_reply_sec, triage: 'undecided' } : null,
   leadId: r.lead_id,
   leadName: r.lead_name,
   leadPhone: r.lead_phone,
@@ -352,6 +487,7 @@ const toConv = (r: any): Conversation => ({
   lastMessagePreview: r.last_message_preview,
   createdAt: r.created_at,
   closedAt: r.closed_at,
+  summary: r.summary || '',
   bitrixId: r.bitrix_id ?? null,
   imported: !!r.imported,
 })
@@ -362,21 +498,34 @@ export const getConversation = (id: string) => {
 /** campos crus que o fluxo precisa (e a view não expõe) */
 export const convRaw = (id: string) => get<{ id: string; lead_id: string; instance_id: string | null; jid: string; lid: string | null; summary: string; next_action_at: number | null; closing_since: number | null; assigned_to: string | null; first_reply_at: number | null }>('SELECT * FROM conversations WHERE id = ?', id)
 
-export function listConversations(o: { state: 'running' | 'finished'; limit?: number; instanceId?: string } = { state: 'running' }) {
+/**
+ * "Veio do Bitrix": a conversa é de prospecção (não foi importada do histórico) ou o contato tem card no Bitrix.
+ * Serve para esconder as conversas corporativas/pessoais trazidas do WhatsApp.
+ */
+const ONLY_BITRIX = '(c.imported = 0 OR l.bitrix_id IS NOT NULL)'
+
+export function listConversations(o: { state: 'running' | 'finished'; limit?: number; instanceId?: string; onlyBitrix?: boolean } = { state: 'running' }) {
   const where = o.state === 'running' ? "c.mode != 'closed'" : "c.mode = 'closed'"
   // em andamento: a prospecção ativa vem antes das conversas importadas do histórico
   const order = o.state === 'running' ? 'c.imported, c.last_message_at DESC' : 'COALESCE(c.closed_at, c.last_message_at) DESC'
-  const inst = o.instanceId ? ' AND c.instance_id = ?' : ''
+  const inst = (o.instanceId ? ' AND c.instance_id = ?' : '') + (o.onlyBitrix ? ` AND ${ONLY_BITRIX}` : '')
   return all(`${CONV_SELECT} WHERE ${where}${inst} ORDER BY ${order} LIMIT ?`, ...(o.instanceId ? [o.instanceId] : []), o.limit ?? 100).map(toConv)
 }
-export const countRunning = () => get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE mode != 'closed'")?.n ?? 0
+/** conversas concluídas ou fracassadas de contatos que vieram do Bitrix (lead criado pelo webhook do Bitrix ou com card no Bitrix) */
+export const listBitrixFinished = (limit = 2000) =>
+  all(
+    `${CONV_SELECT} WHERE c.mode = 'closed' AND c.outcome IN ('success', 'failed') AND (l.source = 'bitrix' OR l.bitrix_id IS NOT NULL) ORDER BY COALESCE(c.closed_at, c.last_message_at) DESC LIMIT ?`,
+    limit,
+  ).map(toConv)
+export const countRunning = (onlyBitrix = false) =>
+  get<{ n: number }>(`SELECT COUNT(*) AS n FROM conversations c JOIN leads l ON l.id = c.lead_id WHERE c.mode != 'closed'${onlyBitrix ? ` AND ${ONLY_BITRIX}` : ''}`)?.n ?? 0
 
 const likeEsc = (t: string) => `%${t.replace(/[\\%_]/g, (m) => `\\${m}`)}%`
 /**
  * busca nas conversas em andamento. Cada palavra precisa aparecer em algum destes: nome, telefone, ID do card Bitrix,
  * dados do lead (valor, CPF, campos do Bitrix…), resumo ou qualquer mensagem da conversa.
  */
-export function searchConversations(q: string, limit = 200) {
+export function searchConversations(q: string, limit = 200, onlyBitrix = false) {
   const terms = [...new Set(q.split(/\s+/).map((t) => t.replace(/^#/, '').trim()).filter(Boolean))].slice(0, 6)
   if (!terms.length) return []
   const cond = terms.map(
@@ -388,7 +537,7 @@ export function searchConversations(q: string, limit = 200) {
     const d = t.replace(/\D/g, '')
     return [like, d ? likeEsc(d) : like, like, like, like, like]
   })
-  return all(`${CONV_SELECT} WHERE c.mode != 'closed' AND ${cond.join(' AND ')} ORDER BY c.imported, c.last_message_at DESC LIMIT ?`, ...params, limit).map(toConv)
+  return all(`${CONV_SELECT} WHERE c.mode != 'closed'${onlyBitrix ? ` AND ${ONLY_BITRIX}` : ''} AND ${cond.join(' AND ')} ORDER BY c.imported, c.last_message_at DESC LIMIT ?`, ...params, limit).map(toConv)
 }
 
 export function deleteConversation(id: string) {
@@ -429,6 +578,10 @@ type ConvPatch = Partial<{
   summary: string
   closedAt: number | null
   firstReplyAt: number | null
+  hostility: number | null
+  understanding: number | null
+  triage: Triage | null
+  avgReplySec: number | null
 }>
 const COLS: Record<keyof ConvPatch, string> = {
   instanceId: 'instance_id',
@@ -448,6 +601,10 @@ const COLS: Record<keyof ConvPatch, string> = {
   summary: 'summary',
   closedAt: 'closed_at',
   firstReplyAt: 'first_reply_at',
+  hostility: 'hostility',
+  understanding: 'understanding',
+  triage: 'triage',
+  avgReplySec: 'avg_reply_sec',
 }
 export function patchConversation(id: string, p: ConvPatch) {
   const keys = (Object.keys(p) as (keyof ConvPatch)[]).filter((k) => k in COLS)
@@ -477,15 +634,33 @@ export const jidForLid = (lid: string) => get<{ jid: string }>('SELECT jid FROM 
 
 /* ------------------------------ mensagens ------------------------------ */
 
-const toMsg = (r: any): Message => ({ id: r.id, conversationId: r.conversation_id, direction: r.direction, author: r.author as MessageAuthor, kind: r.kind, text: r.text, status: r.status, ts: r.ts })
+/** como achar a mídia de uma mensagem: dados para baixar do WhatsApp (mediaKey/directPath/url) ou arquivo local (áudio TTS) */
+export interface MediaDesc {
+  type: 'audio' | 'image' | 'sticker'
+  mimetype: string
+  seconds?: number
+  /** arquivo já salvo em data/media */
+  file?: string
+  url?: string
+  directPath?: string
+  /** base64 */
+  mediaKey?: string
+}
+const mediaType = (r: any): Message['media'] => (r.media ? (json<Partial<MediaDesc>>(r.media, {}).type ?? null) : null)
+const toMsg = (r: any): Message => ({ id: r.id, conversationId: r.conversation_id, direction: r.direction, author: r.author as MessageAuthor, kind: r.kind, media: mediaType(r), text: r.text, status: r.status, ts: r.ts })
+export const getMessageMedia = (id: string) => {
+  const r = get<{ media: string | null }>('SELECT media FROM messages WHERE id = ?', id)
+  return r?.media ? json<MediaDesc | null>(r.media, null) : null
+}
+export const setMessageMedia = (id: string, media: MediaDesc) => void run('UPDATE messages SET media = ? WHERE id = ?', JSON.stringify(media), id)
 export const messageExists = (waId: string) => !!get('SELECT 1 FROM messages WHERE wa_id = ?', waId)
 export const listMessages = (conversationId: string, limit = 300): Message[] =>
   all('SELECT * FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?) ORDER BY ts', conversationId, limit).map(toMsg)
 
-export function addMessage(m: { conversationId: string; direction: 'in' | 'out'; author: MessageAuthor; kind?: Message['kind']; text: string; waId?: string | null; ts?: number }) {
+export function addMessage(m: { conversationId: string; direction: 'in' | 'out'; author: MessageAuthor; kind?: Message['kind']; text: string; waId?: string | null; ts?: number; media?: MediaDesc | null }) {
   const id = uid()
   const ts = m.ts ?? now()
-  run('INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, m.conversationId, m.direction, m.author, m.kind ?? 'text', m.text, m.waId ?? null, ts)
+  run('INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, m.conversationId, m.direction, m.author, m.kind ?? 'text', m.text, m.waId ?? null, ts, m.media ? JSON.stringify(m.media) : null)
   if (m.author !== 'system') {
     const preview = (m.kind && m.kind !== 'text' && !m.text ? `[${m.kind}]` : m.text).replace(/\s+/g, ' ').slice(0, 140)
     run('UPDATE conversations SET last_message_at = ?, last_message_preview = ?, unread = CASE WHEN ? = \'in\' THEN unread + 1 ELSE unread END WHERE id = ?', ts, preview, m.direction, m.conversationId)
@@ -501,7 +676,7 @@ export interface HistoryChat {
   jids: string[]
   lid: string | null
   name: string | null
-  messages: { waId: string; fromMe: boolean; kind: Message['kind']; text: string; ts: number }[]
+  messages: { waId: string; fromMe: boolean; kind: Message['kind']; text: string; ts: number; media?: MediaDesc | null }[]
 }
 
 /** o mesmo celular brasileiro com e sem o 9º dígito (o WhatsApp antigo e o cadastro do Bitrix divergem) */
@@ -564,7 +739,7 @@ export function importChats(instanceId: string, chats: HistoryChat[]) {
         if (have.has(m.waId)) continue
         have.add(m.waId)
         run(
-          'INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           uid(),
           convId,
           m.fromMe ? 'out' : 'in',
@@ -573,6 +748,7 @@ export function importChats(instanceId: string, chats: HistoryChat[]) {
           m.text,
           m.waId,
           m.ts,
+          m.media ? JSON.stringify(m.media) : null,
         )
         stat.messages++
         last = m

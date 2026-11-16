@@ -11,11 +11,13 @@ import { summarize } from './outcome'
  * número novo, e retoma de onde parou. Conversa em atendimento humano só é migrada e sinalizada.
  */
 
+/** próximo número: prefere outro número do MESMO agente (mesma persona e documentos), depois o de menor carga */
 function nextInstance(excludeId: string): Instance | null {
+  const from = getInstance(excludeId)
   return (
     listInstances()
       .filter((n) => n.id !== excludeId && n.enabled && n.status === 'open' && wa.isOpen(n.id))
-      .sort((a, b) => a.activeConversations - b.activeConversations || a.priority - b.priority)[0] ?? null
+      .sort((a, b) => Number(b.agentId === from?.agentId) - Number(a.agentId === from?.agentId) || a.activeConversations - b.activeConversations || a.priority - b.priority)[0] ?? null
   )
 }
 

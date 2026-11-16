@@ -1,20 +1,23 @@
 import express, { Router } from 'express'
 import { z } from 'zod'
 import type { AllSettings, ConversationDetail, DashboardData, DocSlot, LeadHook, LlmSettingsView, Provider } from '@shared/types'
-import { PROVIDERS } from '@shared/types'
+import { MANUAL_KINDS, MANUAL_TONES, PROVIDERS, TTS_VOICES } from '@shared/types'
 import { COOKIE, loginAllowed, loginFailed, meOf, requireAuth, requirePerm, resolveKey } from './auth'
 import * as bx from './bitrix'
-import { isBitrixEvent, leadFromBitrixEvent } from './bitrixIntake'
+import { importCard, isBitrixEvent, leadFromBitrixEvent } from './bitrixIntake'
 import { ALLOWED_ORIGINS, PUBLIC_URL } from './config'
 import { listModels } from './agent/llm'
 import { respond, sendHuman, setMode } from './flows/converse'
-import { enqueueLead, pickupPending } from './flows/outbound'
-import { finishConversation } from './flows/outcome'
+import { enqueueLead, pickInstance, pickupPending } from './flows/outbound'
+import { finishConversation, summarize } from './flows/outcome'
+import { ARGUMENTS, analyzeConversation, guideAgent } from './flows/guide'
+import { buildInsights } from './insights'
 import { buildReport } from './reports'
 import * as repo from './repo'
 import { all } from './db'
 import { clip, errMsg, findCpfs, normalizePhone, token, uid, validCpf } from './util'
 import * as wa from './whatsapp/manager'
+import { fileOf } from './whatsapp/media'
 
 class HttpError extends Error {
   constructor(
@@ -40,7 +43,7 @@ export function originAllowed(origin: string | undefined) {
 /** garante que exista ao menos o webhook principal */
 export const ensureHooks = () => repo.listHooks()
 const hookUrl = (tk: string) => `${PUBLIC_URL}/webhook/leads/${tk}`
-const hooksView = (): LeadHook[] => repo.listHooks().map((h) => ({ id: h.id, name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination, url: hookUrl(h.token) }))
+const hooksView = (): LeadHook[] => repo.listHooks().map((h) => ({ id: h.id, name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination, instanceIds: h.instanceIds ?? [], cardFields: h.cardFields ?? [], url: hookUrl(h.token) }))
 
 /* ------------------------------ leads: entrada tolerante ------------------------------ */
 
@@ -106,7 +109,8 @@ export function parseLeads(body: unknown): { leads: LeadIn[]; rejected: number }
   return { leads, rejected }
 }
 
-export function ingestLeads(body: unknown, source: string, hookId?: string) {
+/** agentId: fixo, ou uma função chamada a cada lead novo (agente pedido na requisição, se houver) */
+export function ingestLeads(body: unknown, source: string, hookId?: string, agentId?: string | null | (() => string | null)) {
   const { leads, rejected } = parseLeads(body)
   let created = 0
   let duplicated = 0
@@ -115,6 +119,8 @@ export function ingestLeads(body: unknown, source: string, hookId?: string) {
     if (r.created) {
       created++
       if (hookId) repo.setLeadHook(r.lead.id, hookId)
+      const agent = typeof agentId === 'function' ? agentId() : agentId
+      if (agent) repo.setLeadAgent(r.lead.id, agent)
       enqueueLead(r.lead.id)
     } else duplicated++
   }
@@ -157,6 +163,7 @@ api.get('/dashboard', (_req, res) => {
     instances: wa.viewAll(),
     running: repo.listConversations({ state: 'running', limit: 150 }),
     runningTotal: repo.countRunning(),
+    runningBitrixTotal: repo.countRunning(true),
     finished: repo.listConversations({ state: 'finished', limit: 100 }),
     needsHuman: repo.listConversations({ state: 'running', limit: 500 }).filter((c) => c.needsHuman).length,
     queuedLeads: repo.queuedLeadCount(),
@@ -167,7 +174,8 @@ api.get('/dashboard', (_req, res) => {
 /** busca nas conversas em andamento: palavra-chave (mensagens, nome, telefone), valor/dados do lead ou ID do card Bitrix */
 api.get('/conversations', (req, res) => {
   const q = String(req.query.q ?? '').trim().slice(0, 120)
-  res.json(q ? repo.searchConversations(q, 200) : repo.listConversations({ state: 'running', limit: 150 }))
+  const onlyBitrix = req.query.bitrix === '1' // ignora conversas de números que não vieram do Bitrix
+  res.json(q ? repo.searchConversations(q, 200, onlyBitrix) : repo.listConversations({ state: 'running', limit: 150, onlyBitrix }))
 })
 
 api.get('/conversations/:id', (req, res) => {
@@ -177,9 +185,41 @@ api.get('/conversations/:id', (req, res) => {
   const detail: ConversationDetail = { ...conv, messages: repo.listMessages(conv.id), lead: { ...lead, cpf: lead.cpf ? `***.***.***-${lead.cpf.slice(9)}` : null }, meeting: repo.meetingForConversation(conv.id) ?? null }
   res.json(detail)
 })
+/** áudio/imagem/figurinha de uma mensagem (baixa do WhatsApp na 1ª vez e guarda em disco) */
+api.get('/messages/:id/media', async (req, res) => {
+  let m
+  try {
+    m = await fileOf(String(req.params.id))
+  } catch (e) {
+    throw new HttpError(404, `Mídia indisponível (pode ter expirado no WhatsApp): ${errMsg(e)}`)
+  }
+  if (!m) throw notFound('Esta mensagem não tem mídia.')
+  res.setHeader('Content-Type', m.mimetype)
+  res.setHeader('Cache-Control', 'private, max-age=86400')
+  res.sendFile(m.file, { dotfiles: 'allow' })
+})
 api.post('/conversations/:id/read', (req, res) => {
   repo.patchConversation(String(req.params.id), { unread: 0 })
   res.json({ ok: true })
+})
+api.get('/conversations/:id/summary', async (req, res) => {
+  const id = String(req.params.id)
+  const conv = repo.getConversation(id)
+  if (!conv) throw notFound('Conversa não encontrada.')
+  let text = conv.summary
+  if (!text) {
+    text = await summarize(id)
+    if (text) repo.patchConversation(id, { summary: text })
+  }
+  res.json({ summary: text || '' })
+})
+api.post('/conversations/:id/summarize', async (req, res) => {
+  const id = String(req.params.id)
+  const conv = repo.getConversation(id)
+  if (!conv) throw notFound('Conversa não encontrada.')
+  const text = await summarize(id)
+  if (text) repo.patchConversation(id, { summary: text })
+  res.json({ summary: text || '' })
 })
 api.post('/conversations/:id/takeover', takeover, (req, res) => {
   const out = setMode(String(req.params.id), 'human', { id: req.me!.id, name: req.me!.name })
@@ -226,18 +266,20 @@ api.get('/instances', (_req, res) => void res.json(wa.viewAll()))
 api.post('/instances', admin, (req, res) => {
   const label = String(req.body?.label ?? '').trim()
   if (!label) throw bad('Dê um nome para a conexão.')
-  const inst = repo.createInstance(label.slice(0, 60))
+  const agentId = req.body?.agentId ? String(req.body.agentId) : null
+  if (agentId && !repo.getAgent(agentId)) throw bad('Agente não encontrado.')
+  const inst = repo.createInstance(label.slice(0, 60), agentId)
   void wa.connect(inst.id)
   res.json(wa.view(inst))
 })
 
 api.patch('/instances/:id', (req, res) => {
   const id = String(req.params.id)
-  const b = z.object({ label: z.string().min(1).max(60).optional(), enabled: z.boolean().optional(), priority: z.number().int().min(1).max(999).optional(), agent: z.object({ enabled: z.boolean().optional(), name: z.string().max(60).optional(), company: z.string().max(120).optional(), extra: z.string().max(6000).optional() }).optional() }).parse(req.body)
-  const needsAdmin = b.label !== undefined || b.enabled !== undefined || b.priority !== undefined || b.agent?.enabled !== undefined
+  const b = z.object({ label: z.string().min(1).max(60).optional(), enabled: z.boolean().optional(), priority: z.number().int().min(1).max(999).optional(), agent: z.object({ enabled: z.boolean().optional() }).optional(), agentId: z.string().max(40).nullable().optional() }).parse(req.body)
+  const needsAdmin = b.label !== undefined || b.enabled !== undefined || b.priority !== undefined || b.agent?.enabled !== undefined || b.agentId !== undefined
   const me = req.me!
   if (needsAdmin && !me.admin) throw new HttpError(403, 'Somente administradores alteram a conexão.')
-  if (b.agent && !(me.admin || me.canUploadDocs)) throw new HttpError(403, 'Você não tem permissão para treinar o agente.')
+  if (b.agentId && !repo.getAgent(b.agentId)) throw bad('Agente não encontrado.')
   const out = repo.patchInstance(id, b)
   if (!out) throw notFound()
   if (b.enabled === false) void wa.disconnect(id)
@@ -271,11 +313,112 @@ api.post('/instances/:id/pair', admin, async (req, res) => {
   }
 })
 
-/* documentos do agente (3 entradas) */
-api.get('/instances/:id/docs', (req, res) => void res.json(repo.listDocs(String(req.params.id))))
-api.post('/instances/:id/docs', upload, (req, res) => {
+/* agentes: identidade, instruções e documentos de treinamento (3 entradas). Um agente atende vários números */
+const trainer = (req: express.Request) => {
+  if (!(req.me!.admin || req.me!.canUploadDocs)) throw new HttpError(403, 'Você não tem permissão para treinar o agente.')
+}
+api.get('/agents', (_req, res) => void res.json(repo.listAgents()))
+api.post('/agents', admin, (req, res) => {
+  const b = z.object({ label: z.string().min(1).max(60), name: z.string().max(60).optional(), company: z.string().max(120).optional() }).parse(req.body)
+  res.json(repo.createAgent(b))
+})
+api.patch('/agents/:id', (req, res) => {
+  trainer(req)
+  const b = z.object({ label: z.string().min(1).max(60).optional(), name: z.string().max(60).optional(), company: z.string().max(120).optional(), extra: z.string().max(6000).optional(), tts: z.boolean().optional(), ttsVoice: z.enum(TTS_VOICES.map((v) => v.value) as [string, ...string[]]).optional() }).parse(req.body)
+  const out = repo.patchAgent(String(req.params.id), b)
+  if (!out) throw notFound('Agente não encontrado.')
+  res.json(out)
+})
+/* prospecção manual: a equipe escolhe número, agente, empresa, finalidade, tom e instrução; entra na fila normal */
+api.post('/prospect', takeover, (req, res) => {
+  const b = z
+    .object({
+      phone: z.string().min(8).max(30),
+      name: z.string().max(80).optional(),
+      agentId: z.string().min(1),
+      company: z.string().max(120).optional(),
+      kind: z.enum(MANUAL_KINDS.map((k) => k.value) as [string, ...string[]]),
+      tone: z.enum(MANUAL_TONES.map((t) => t.value) as [string, ...string[]]),
+      instruction: z.string().max(3000).optional(),
+      /** card importado do Bitrix: informações (campo → valor) e referência (deal:123) */
+      card: z.record(z.string().max(120), z.string().max(500)).optional(),
+      bitrixRef: z.string().max(40).optional(),
+    })
+    .parse(req.body)
+  const phone = normalizePhone(b.phone)
+  if (!phone) throw bad('Número inválido. Use DDD + número (ex.: 41 99999-0000).')
+  const agent = repo.getAgent(b.agentId)
+  if (!agent) throw notFound('Agente não encontrado.')
+  const manual = { kind: b.kind, tone: b.tone, company: b.company?.trim() ?? '', instruction: b.instruction?.trim() || MANUAL_KINDS.find((k) => k.value === b.kind)!.instruction }
+  const extra = b.card && Object.keys(b.card).length ? { card: b.card } : {}
+  const r = repo.createLead({ phone, name: b.name?.trim() || null, data: { manual, ...extra }, source: 'manual' })
+  if (!r.created) {
+    if (repo.activeConversationForLead(r.lead.id)) throw new HttpError(409, 'Já existe uma conversa ativa com este número.')
+    repo.patchLead(r.lead.id, { name: b.name?.trim() || undefined, data: { manual, ...extra } })
+  }
+  if (b.bitrixRef && /^(deal|lead):\d+$/.test(b.bitrixRef)) repo.patchLead(r.lead.id, { bitrixId: b.bitrixRef })
+  repo.setLeadAgent(r.lead.id, agent.id)
+  repo.setLeadStatus(r.lead.id, 'new')
+  repo.logEvent('first_contact', `Prospecção manual (${manual.kind}) de ${r.lead.name ?? phone} pelo agente “${agent.label}”.`)
+  enqueueLead(r.lead.id)
+  pickupPending()
+  res.json({ ok: true, leadId: r.lead.id, created: r.created })
+})
+/** acompanha a prospecção manual: a conversa só existe depois que o contato sai (fila, horário comercial, número livre) */
+api.get('/prospect/:leadId', takeover, (req, res) => {
+  const leadId = String(req.params.leadId)
+  const lead = repo.getLead(leadId)
+  if (!lead) throw notFound('Lead não encontrado.')
+  const conv = all<{ id: string }>('SELECT id FROM conversations WHERE lead_id = ? ORDER BY created_at DESC LIMIT 1', leadId)[0]
+  res.json({ status: lead.status, conversationId: conv?.id ?? null })
+})
+api.post('/bitrix/card', takeover, async (req, res) => {
+  const b = z.object({ entity: z.enum(['deal', 'lead']), id: z.string().regex(/^\d{1,12}$/, 'Informe só o número do card.') }).parse(req.body)
+  try {
+    res.json(await importCard(b.entity, b.id))
+  } catch (e) {
+    bitrixGuard(e)
+  }
+})
+api.get('/guide/arguments', takeover, (_req, res) => void res.json(Object.entries(ARGUMENTS).map(([id, a]) => ({ id, label: a.label, hint: a.hint }))))
+/** a equipe orienta o agente (não envia mensagem): ele escreve ao cliente com as próprias palavras, no tom escolhido */
+api.post('/conversations/:id/guide', takeover, async (req, res) => {
+  const b = z.object({ text: z.string().max(1500).optional(), argument: z.string().max(40).optional(), tone: z.string().max(20).default('cordial') }).parse(req.body)
+  if (!b.text?.trim() && !b.argument) throw bad('Escreva a orientação ou escolha um argumento.')
+  if (b.argument && !ARGUMENTS[b.argument]) throw bad('Argumento desconhecido.')
+  const conv = repo.getConversation(String(req.params.id))
+  if (!conv) throw notFound('Conversa não encontrada.')
+  if (conv.mode !== 'agent') throw new HttpError(409, 'O agente não está atendendo esta conversa (assumida por humano ou encerrada). Devolva-a ao agente para orientá-lo.')
+  void guideAgent(conv.id, b)
+  res.json({ ok: true })
+})
+api.post('/conversations/:id/analysis', takeover, async (req, res) => {
+  if (!repo.getConversation(String(req.params.id))) throw notFound('Conversa não encontrada.')
+  res.json(await analyzeConversation(String(req.params.id)))
+})
+api.delete('/agents/:id', admin, (req, res) => {
+  const a = repo.getAgent(String(req.params.id))
+  if (!a) throw notFound('Agente não encontrado.')
+  if (a.instanceIds.length) throw bad(`Este agente ainda atende ${a.instanceIds.length} número(s). Passe os números para outro agente antes de excluir.`)
+  repo.deleteAgent(a.id)
+  res.json({ ok: true })
+})
+/** webhooks (funil/etapa) atendidos pelos números do agente; a escolha dos números fica em Configurações → Bitrix24 */
+api.get('/agents/:id/hooks', (req, res) => {
+  if (!repo.getAgent(String(req.params.id))) throw notFound('Agente não encontrado.')
+  res.json(repo.hooksOfAgent(String(req.params.id)))
+})
+api.put('/agents/:id/hooks', admin, (req, res) => {
   const id = String(req.params.id)
-  if (!repo.getInstance(id)) throw notFound()
+  if (!repo.getAgent(id)) throw notFound('Agente não encontrado.')
+  const links = z.array(z.object({ hookId: z.string().max(40), instanceIds: z.array(z.string().max(40)).max(50) })).max(20).parse(req.body)
+  repo.setAgentHooks(id, links)
+  res.json(repo.hooksOfAgent(id))
+})
+api.get('/agents/:id/docs', (req, res) => void res.json(repo.listDocs(String(req.params.id))))
+api.post('/agents/:id/docs', upload, (req, res) => {
+  const id = String(req.params.id)
+  if (!repo.getAgent(id)) throw notFound('Agente não encontrado.')
   const b = z.object({ slot: z.number().int().min(1).max(3), name: z.string().min(1).max(160), content: z.string().min(1).max(400_000) }).parse(req.body)
   repo.addDoc(id, b.slot as DocSlot, b.name, b.content.replace(/\u0000/g, ''), req.me!.name)
   res.json(repo.listDocs(id))
@@ -295,13 +438,8 @@ api.delete('/docs/:id', upload, (req, res) => {
 api.post('/leads', (req, res) => void res.json(ingestLeads(req.body, 'manual')))
 api.get('/leads', (_req, res) => void res.json(all('SELECT id, phone, name, status, source, created_at FROM leads ORDER BY created_at DESC LIMIT 200')))
 
-/** lista completa de clientes (leads) para a agenda: já em camelCase, sem o limite de 200 da tela de configurações */
-api.get('/leads/all', (_req, res) =>
-  void res.json(
-    all<{ id: string; phone: string; name: string | null; status: string; source: string; createdAt: number }>(
-      'SELECT id, phone, name, status, source, created_at AS createdAt FROM leads ORDER BY name IS NULL, name COLLATE NOCASE, created_at DESC LIMIT 5000',
-    ),
-  ))
+/** clientes da agenda: só contatos do Bitrix com conversa concluída ou fracassada (uma linha por conversa) */
+api.get('/clients/finished', (_req, res) => void res.json(repo.listBitrixFinished()))
 
 /* ------------------------------ agenda ------------------------------ */
 
@@ -324,6 +462,14 @@ api.get('/report', reports, (req, res) => {
   const from = Number(req.query.from) || to - 7 * 86400_000
   if (to - from > 366 * 86400_000) throw bad('Período máximo: 1 ano.')
   res.json(buildReport(from, to, req.query.instanceId ? String(req.query.instanceId) : undefined))
+})
+
+/** desempenho por número + abordagem e contra-argumentação da IA (painel do Calendário) */
+api.get('/insights', reports, (req, res) => {
+  const to = Number(req.query.to) || Date.now()
+  const from = Number(req.query.from) || to - 30 * 86400_000
+  if (to - from > 366 * 86400_000) throw bad('Período máximo: 1 ano.')
+  res.json(buildInsights(from, to, req.query.instanceId ? String(req.query.instanceId) : undefined))
 })
 
 /* ------------------------------ colaboradores (permissões) ------------------------------ */
@@ -381,6 +527,13 @@ api.get('/bitrix/pipelines', admin, async (req, res) => {
     bitrixGuard(e)
   }
 })
+api.get('/bitrix/fields', admin, async (req, res) => {
+  try {
+    res.json(await bx.listCardFields(req.query.entity === 'lead' ? 'lead' : 'deal'))
+  } catch (e) {
+    bitrixGuard(e)
+  }
+})
 api.post('/bitrix/import-users', admin, async (req, res) => {
   const ids = z.array(z.string()).parse(req.body?.ids)
   try {
@@ -428,9 +581,11 @@ api.put('/settings/bitrix', admin, (req, res) => {
 const destSchema = z.object({ entity: z.enum(['deal', 'lead']), categoryId: z.string().max(20), stageId: z.string().max(60), sourceId: z.string().max(40) })
 /** substitui a lista de webhooks; quem já existe mantém o token, quem é novo ganha um */
 api.put('/settings/hooks', admin, (req, res) => {
-  const list = z.array(z.object({ id: z.string().optional(), name: z.string().min(1).max(60), enabled: z.boolean(), prospectStageId: z.string().max(60), destination: destSchema.nullable() })).max(20).parse(req.body)
+  const list = z.array(z.object({ id: z.string().optional(), name: z.string().min(1).max(60), enabled: z.boolean(), prospectStageId: z.string().max(60), destination: destSchema.nullable(), instanceIds: z.array(z.string().max(40)).max(50).default([]), cardFields: z.array(z.object({ code: z.string().min(1).max(120), label: z.string().min(1).max(120), source: z.enum(['card', 'contact']) })).max(60).default([]) })).max(20).parse(req.body)
+  const noStage = list.find((h) => h.enabled && !h.prospectStageId.trim())
+  if (noStage) throw new HttpError(400, `Webhook “${noStage.name}”: escolha o funil e a etapa que disparam o contato (ou desative o webhook).`)
   const old = new Map(repo.listHooks().map((h) => [h.id, h]))
-  repo.saveHooks(list.map((h) => ({ id: h.id && old.has(h.id) ? h.id : uid(), token: (h.id && old.get(h.id)?.token) || token(24), name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination })))
+  repo.saveHooks(list.map((h) => ({ id: h.id && old.has(h.id) ? h.id : uid(), token: (h.id && old.get(h.id)?.token) || token(24), name: h.name, enabled: h.enabled, prospectStageId: h.prospectStageId, destination: h.destination, instanceIds: [...new Set(h.instanceIds)].filter((id) => repo.getInstance(id)), cardFields: [...new Map(h.cardFields.map((f) => [f.code, f])).values()] })))
   res.json(hooksView())
 })
 api.post('/settings/hooks/:id/token', admin, (req, res) => {
@@ -504,21 +659,30 @@ webhookRouter.post('/leads/:token', (req, res) => {
   const hook = repo.hookByToken(String(req.params.token))
   if (!hook) return void res.status(401).json({ error: 'Token inválido.' })
   if (!hook.enabled) return void res.status(403).json({ error: 'Este webhook está desativado.' })
+  // opcional: ?agent=Nome|ID na URL (ou "agent" no corpo) restringe aos números daquele agente
+  const asked = [req.query.agent, req.body?.agent, req.body?.agente, req.body?.agent_id].map((v) => (typeof v === 'string' ? v.trim() : '')).find(Boolean)
+  const picked = asked ? repo.resolveAgent(asked) : undefined
+  if (asked && !picked) return void res.status(400).json({ error: `Agente “${asked}” não encontrado. Use o ID ou o nome exato do agente.`, agents: repo.listAgents().map((a) => ({ id: a.id, label: a.label })) })
+  // sem pedido explícito não há agente fixo: quem atende são os números escolhidos no webhook (cada um com o seu agente)
+  const nextAgent = () => picked?.id ?? null
   // webhook de saída do Bitrix (só traz o ID): responde já e processa em segundo plano
   if (isBitrixEvent(req.body)) {
     res.json({ ok: true })
     void leadFromBitrixEvent(req.body, hook).then(({ lead, ignored }) => {
       if (!lead) return repo.logEvent('bitrix_intake', `Evento do Bitrix ignorado: ${ignored}`, { level: 'warn' })
       const r = repo.createLead({ phone: lead.phone, name: lead.name, source: 'bitrix', data: lead.title ? { bitrix: lead.title } : {} })
-      repo.patchLead(r.lead.id, { bitrixId: lead.bitrixRef })
+      // informações do card escolhidas no webhook: a IA as recebe (sempre atualizadas, mesmo que o lead já exista)
+      repo.patchLead(r.lead.id, { bitrixId: lead.bitrixRef, ...(Object.keys(lead.fields).length ? { data: { card: lead.fields } } : {}) })
       if (r.created) {
+        const agentId = nextAgent()
         repo.setLeadHook(r.lead.id, hook.id)
-        repo.logEvent('bitrix_intake', `Lead do Bitrix (${lead.bitrixRef}) via “${hook.name}” na fila de prospecção.`)
+        if (agentId) repo.setLeadAgent(r.lead.id, agentId)
+        repo.logEvent('bitrix_intake', `Lead do Bitrix (${lead.bitrixRef}) via “${hook.name}”${agentId ? ` para o agente “${repo.getAgent(agentId)?.label}”` : ''} na fila de prospecção.`)
         enqueueLead(r.lead.id)
         pickupPending()
       }
     })
     return
   }
-  res.json(ingestLeads(req.body, 'webhook', hook.id))
+  res.json(ingestLeads(req.body, 'webhook', hook.id, nextAgent))
 })

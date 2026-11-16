@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   title: 'Operação SDR · WhatsApp',
   description: 'Operação de prospecção por WhatsApp com agentes SDR (Baileys + LangChain) integrada ao Bitrix24',
 }
-export const viewport: Viewport = { themeColor: '#1f1f1f' }
+export const viewport: Viewport = { themeColor: '#4b7a18' }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

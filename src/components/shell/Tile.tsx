@@ -34,7 +34,7 @@ export function Tile({ label, caption, active, on, children, onClick, to, tip = 
         style={on ? { background: 'color-mix(in srgb, var(--mantine-primary-color-filled) 35%, transparent)' } : undefined}
       >
         {children}
-        <Text size="10px" fw={lit ? 600 : 500} lh="14px" c="inherit" truncate maw="100%" px={2}>
+        <Text size="calc(10px + 0.1rem)" fw={lit ? 600 : 500} lh="14px" c="inherit" truncate maw="100%" px={2}>
           {caption ?? label}
         </Text>
       </UnstyledButton>

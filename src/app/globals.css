@@ -35,6 +35,71 @@ button,
   }
 }
 
+/* tudo que é clicável mostra a mãozinha (o pulso de clique usa este cursor para saber o que é clicável) */
+a[href],
+button:not(:disabled),
+summary,
+label[for],
+select:not(:disabled),
+input[type='checkbox']:not(:disabled),
+input[type='radio']:not(:disabled),
+input[type='file'],
+[role='button']:not([aria-disabled='true']),
+[role='tab'],
+[role='option'],
+[role='menuitem'],
+[role='switch'],
+[role='checkbox'],
+[role='radio'],
+tr[tabindex='0'],
+.mantine-UnstyledButton-root:not([data-disabled]),
+.mantine-Select-input,
+.mantine-Select-section,
+.mantine-Switch-input,
+.mantine-Switch-label,
+.mantine-Checkbox-input,
+.mantine-Checkbox-label,
+.mantine-Tabs-tab,
+.mantine-Menu-item,
+.mantine-Accordion-control,
+.mantine-SegmentedControl-label,
+.mantine-Badge-root[role='button'] {
+  cursor: pointer;
+}
+button:disabled,
+[aria-disabled='true'],
+[data-disabled] {
+  cursor: not-allowed;
+}
+
+/* pulso de clique: círculo que cresce até 10px no ponto clicado */
+.click-pulse {
+  --pulse-size: 10px;
+  position: fixed;
+  z-index: 100000;
+  width: 0;
+  height: 0;
+  margin: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--mantine-primary-color-filled, #4b7a18);
+  background: color-mix(in srgb, var(--mantine-primary-color-filled, #4b7a18) 35%, transparent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  animation: click-pulse 0.28s ease-out forwards;
+}
+@keyframes click-pulse {
+  from {
+    width: 0;
+    height: 0;
+    opacity: 0.9;
+  }
+  to {
+    width: var(--pulse-size);
+    height: var(--pulse-size);
+    opacity: 0;
+  }
+}
+
 /* alças de arraste entre quadrantes (duplo clique restaura) */
 .resize-handle {
   position: relative;
@@ -97,4 +162,102 @@ button,
 .bubble {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Loader de linhas retas (StraightLoader): o trecho aceso percorre o contorno do polígono */
+@keyframes sl-chase { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
+@keyframes sl-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+.sl-arc { animation: sl-chase 1000ms linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .sl-arc { animation-duration: 3000ms; }
+}
+
+/*
+ * Micro-componentes (selos, chaves, ícones de ação, botões e campos pequenos): 3px de respiro em volta de cada um,
+ * para não ficarem colados. Fora das camadas, então vale sobre o Mantine e o Tailwind.
+ */
+.mantine-Badge-root,
+.mantine-Switch-root,
+.mantine-Checkbox-root,
+.mantine-ActionIcon-root,
+.mantine-Button-root[data-size^='compact'],
+.mantine-Button-root[data-size='xs'],
+.mantine-Select-root[data-size='xs'],
+.mantine-MultiSelect-root[data-size='xs'],
+.mantine-TextInput-root[data-size='xs'],
+.mantine-NumberInput-root[data-size='xs'],
+.mantine-SegmentedControl-root[data-size='xs'] {
+  margin: 3px;
+}
+
+/*
+ * Switch customizado global (Retangular, cantos suaves, 4px de padding interno e indicador quadrado)
+ */
+.mantine-Switch-root {
+  --switch-track-label-padding: 4px;
+  --switch-radius: 4px;
+}
+
+.mantine-Switch-track {
+  border-radius: 4px !important;
+  height: calc(var(--switch-thumb-size) + 8px) !important;
+  min-width: calc(var(--switch-thumb-size) * 2 + 10px) !important;
+  width: calc(var(--switch-thumb-size) * 2 + 10px) !important;
+  box-sizing: border-box !important;
+  transition: background-color 160ms ease, border-color 160ms ease !important;
+  cursor: pointer;
+}
+
+.mantine-Switch-input:not(:checked) + .mantine-Switch-track {
+  background-color: var(--mantine-color-dark-6) !important;
+  border: 1px solid var(--mantine-color-dark-4) !important;
+}
+
+.mantine-Switch-input:checked + .mantine-Switch-track {
+  background-color: rgba(75, 122, 24, 1) !important;
+  border: 1px solid rgba(75, 122, 24, 1) !important;
+}
+
+.mantine-Switch-thumb {
+  border-radius: 3px !important;
+  width: var(--switch-thumb-size) !important;
+  height: var(--switch-thumb-size) !important;
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28) !important;
+  inset-inline-start: var(--switch-thumb-start, 4px) !important;
+  transition: inset-inline-start 160ms ease, background-color 160ms ease !important;
+}
+
+.mantine-Switch-input:checked + * > .mantine-Switch-thumb {
+  --switch-thumb-start: calc(100% - var(--switch-thumb-size) - 4px) !important;
+}
+
+.mantine-Switch-thumb::before {
+  content: '' !important;
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  width: 44% !important;
+  height: 44% !important;
+  border-radius: 1.5px !important;
+  background-color: rgba(75, 122, 24, 1) !important;
+  transition: background-color 160ms ease !important;
+}
+
+.mantine-Switch-input:not(:checked) + * > .mantine-Switch-thumb::before {
+  background-color: var(--mantine-color-dark-4) !important;
+}
+
+/* ícone do tour guiado: pulsa até a primeira abertura */
+@keyframes tour-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--mantine-primary-color-filled) 70%, transparent), 0 6px 20px rgba(0, 0, 0, 0.45); }
+  70% { box-shadow: 0 0 0 16px transparent, 0 6px 20px rgba(0, 0, 0, 0.45); }
+  100% { box-shadow: 0 0 0 0 transparent, 0 6px 20px rgba(0, 0, 0, 0.45); }
+}
+.tour-pulse {
+  animation: tour-pulse 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-pulse { animation: none; }
 }

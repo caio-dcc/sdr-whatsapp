@@ -1,13 +1,14 @@
 'use client'
 
 import { useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, CopyButton, Group, Loader, Modal, MultiSelect, Stack, Switch, Table, Text, TextInput, Title, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, CopyButton, Group, Modal, MultiSelect, Stack, Switch, Table, Text, TextInput, Title, Tooltip } from '@mantine/core'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
 import { IconBrandTabler, IconCheck, IconCopy, IconKey, IconKeyOff, IconPlus, IconTrash } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { BitrixUser, Collaborator } from '@shared/types'
 import { api } from '@/lib/api'
+import { Loading } from '@/components/Loading'
 import { qk, useCollaborators, useMe } from '@/lib/queries'
 
 const fail = (e: unknown) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
@@ -112,7 +113,7 @@ export function PermissionsView() {
           </Group>
         </Group>
 
-        {isLoading && <Loader />}
+        {isLoading && <Loading />}
         {error && <Alert color="red">{(error as Error).message}</Alert>}
         <Table.ScrollContainer minWidth={900}>
           <Table verticalSpacing="xs" highlightOnHover withTableBorder>
@@ -148,7 +149,7 @@ export function PermissionsView() {
                   ))}
                   <Table.Td>
                     <Group gap={4} wrap="nowrap">
-                      {c.hasAccessKey ? <Badge size="xs" color="teal" variant="light">com chave</Badge> : <Badge size="xs" color="gray" variant="light">sem chave</Badge>}
+                      {c.hasAccessKey ? <Badge size="xs" color="brand">com chave</Badge> : <Badge size="xs" color="dark.4">sem chave</Badge>}
                       <Tooltip label={c.hasAccessKey ? 'Gerar nova chave' : 'Gerar chave de acesso'}>
                         <ActionIcon variant="subtle" onClick={() => genKey(c)} aria-label="Gerar chave">
                           <IconKey size={16} />
@@ -186,7 +187,7 @@ export function PermissionsView() {
 
       <Modal opened={importing} onClose={() => setImporting(false)} title="Importar usuários do Bitrix24" size="md">
         <Stack>
-          {bx.isLoading && <Loader size="sm" />}
+          {bx.isLoading && <Loading size="sm" />}
           {bx.isError && <Alert color="orange">{(bx.error as Error).message} Configure o webhook em Configurações → Bitrix24.</Alert>}
           {bx.data && (
             <MultiSelect

@@ -5,6 +5,7 @@ import { complete, hasLlm } from '../agent/llm'
 import { addMessage, bitrixSettings, convRaw, destinationForLead, getConversation, getLead, listMessages, logEvent, meetingForConversation, patchConversation, patchLead, patchMeeting, sellers, setLeadStatus } from '../repo'
 import { clip, errMsg } from '../util'
 import { fmtBr, TZ } from './schedule'
+import { assessConversation } from './triage'
 
 /* Encerramento de conversas: grava o desfecho e, nos sucessos, entrega o lead ao Bitrix (funil configurado). */
 
@@ -50,6 +51,7 @@ export async function finishConversation(convId: string, outcome: Outcome, kind:
   setLeadStatus(conv.leadId, LEAD_STATUS[kind])
   addMessage({ conversationId: convId, direction: 'out', author: 'system', kind: 'other', text: `Conversa ${outcome === 'success' ? 'concluída com sucesso' : 'encerrada sem sucesso'}: ${OUTCOME_KIND_LABEL[kind]}${note ? ` — ${note}` : ''}` })
   logEvent('outcome', `${outcome === 'success' ? 'Sucesso' : 'Falha'} (${OUTCOME_KIND_LABEL[kind]}) com ${conv.leadName ?? conv.leadPhone}`, { conversationId: convId })
+  void assessConversation(convId) // triagem final: agendou ou não quis
   if (outcome === 'success') await deliverToBitrix(convId, kind, note).catch((e) => logEvent('bitrix', `Falha ao enviar ao Bitrix: ${errMsg(e)}`, { conversationId: convId, level: 'error' }))
 }
 

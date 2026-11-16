@@ -32,14 +32,6 @@ export interface StraightLoaderProps {
 const VIEW = 48;
 const C = VIEW / 2;
 
-const STYLE = `
-@keyframes sl-chase { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
-@keyframes sl-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
-@media (prefers-reduced-motion: reduce) {
-  .sl-arc { animation-duration: 3000ms !important; }
-}
-`;
-
 const polygon = (sides: number, radius: number) => {
   const n = Math.min(8, Math.max(3, Math.round(sides)));
   // Começa girado meio passo para que o quadrado fique alinhado aos eixos.
@@ -60,8 +52,8 @@ const StraightLoader: React.FC<StraightLoaderProps> = ({
   thickness = 3,
   arc = 0.28,
   duration = 1000,
-  color = '#10b981',
-  doneColor = '#22c55e',
+  color = '#4b7a18',
+  doneColor = '#4b7a18',
   errorColor = '#ef4444',
   trackOpacity = 0.12,
   fontSize = 14,
@@ -83,7 +75,6 @@ const StraightLoader: React.FC<StraightLoaderProps> = ({
       className={`inline-flex items-center gap-2.5 leading-none${className ? ` ${className}` : ''}`}
       style={{ fontSize, ...style }}
     >
-      <style>{STYLE}</style>
       <svg
         width={size}
         height={size}
@@ -110,7 +101,7 @@ const StraightLoader: React.FC<StraightLoaderProps> = ({
               strokeLinejoin="miter"
               strokeLinecap="butt"
               strokeDasharray={`${dash} ${100 - dash}`}
-              style={{ animation: `sl-chase ${duration}ms linear infinite` }}
+              style={duration === 1000 ? undefined : { animationDuration: `${duration}ms` }}
             />
           </>
         ) : (
@@ -145,5 +136,28 @@ const StraightLoader: React.FC<StraightLoaderProps> = ({
     </span>
   );
 };
+
+/**
+ * Só o spinner (SVG), no formato que o Loader do Mantine espera: tamanho e cor vêm das variáveis
+ * --loader-size e --loader-color que o Mantine põe no elemento. É o que o tema usa em TODOS os loaders do app.
+ */
+export const StraightSpinner = React.forwardRef<SVGSVGElement, { className?: string; style?: CSSProperties; sides?: number }>(function StraightSpinner({ className, style, sides = 4 }, ref) {
+  const stroke = 3.6; // em unidades do viewBox (48): escala junto com o tamanho
+  const points = polygon(sides, C - stroke);
+  return (
+    <svg
+      ref={ref}
+      role="status"
+      aria-label="Carregando"
+      viewBox={`0 0 ${VIEW} ${VIEW}`}
+      fill="none"
+      className={className}
+      style={{ display: 'block', flex: 'none', width: 'var(--loader-size)', height: 'var(--loader-size)', color: 'var(--loader-color)', ...style }}
+    >
+      <polygon points={points} stroke="currentColor" strokeOpacity={0.14} strokeWidth={stroke} strokeLinejoin="miter" />
+      <polygon className="sl-arc" points={points} pathLength={100} stroke="currentColor" strokeWidth={stroke} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray="28 72" />
+    </svg>
+  );
+});
 
 export default StraightLoader;

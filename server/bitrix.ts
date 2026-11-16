@@ -1,4 +1,4 @@
-import type { BitrixDestination, BitrixPipeline, BitrixUser } from '@shared/types'
+import type { BitrixCardField, BitrixDestination, BitrixPipeline, BitrixUser } from '@shared/types'
 import { bitrixSettings } from './repo'
 import { errMsg } from './util'
 
@@ -69,6 +69,64 @@ export async function listPipelines(entity: 'deal' | 'lead'): Promise<BitrixPipe
   }
   if (!cats.some((c) => c.id === '0')) cats.unshift({ id: '0', name: 'Geral' })
   return Promise.all(cats.map(async (c) => ({ ...c, stages: await stagesOf(stageEntity(c.id)).catch(() => []) })))
+}
+
+/** metadados de um campo do CRM (crm.*.fields) */
+interface FieldMeta {
+  title?: string
+  formLabel?: string
+  listLabel?: string
+  type?: string
+  isReadOnly?: boolean
+  isDeprecated?: boolean
+  items?: { ID: string | number; VALUE: string }[]
+}
+
+const FIELDS_METHOD = { deal: 'crm.deal.fields', lead: 'crm.lead.fields', contact: 'crm.contact.fields' } as const
+const metaCache = new Map<string, { at: number; v: Record<string, FieldMeta> }>()
+
+/** campos de um tipo de item (cache de 5 min: os metadados quase não mudam) */
+export async function fieldMeta(kind: 'deal' | 'lead' | 'contact'): Promise<Record<string, FieldMeta>> {
+  const key = `${bitrixSettings().webhookUrl}|${kind}`
+  const hit = metaCache.get(key)
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.v
+  const r = await call<Record<string, FieldMeta>>(FIELDS_METHOD[kind], {})
+  metaCache.set(key, { at: Date.now(), v: r.result ?? {} })
+  return r.result ?? {}
+}
+
+const labelOf = (code: string, m: FieldMeta) => String(m.formLabel || m.listLabel || m.title || code).trim()
+/** campos que não servem para o agente (técnicos, de sistema ou arquivos) */
+const SKIP_TYPE = /^(file|crm_company|crm_contact|crm_lead|crm_deal|user|employee|product_property|crm_quote|crm_entity)$/i
+const SKIP_CODE = /^(ID|LEAD_ID|COMPANY_ID|CONTACT_ID|CONTACT_IDS|CREATED_BY_ID|MODIFY_BY_ID|ASSIGNED_BY_ID|DATE_CREATE|DATE_MODIFY|MOVED_BY_ID|MOVED_TIME|LAST_ACTIVITY_BY|LAST_ACTIVITY_TIME|ORIGIN_ID|ORIGINATOR_ID|PHONE|WEB|IM|LINK|UTM_.*|SEARCH_CONTENT|IS_.*|HAS_.*|ADDRESS_.*|CATEGORY_ID|STAGE_SEMANTIC_ID)$/
+
+/** campos do card (negócio/lead) e do contato que o administrador pode entregar à IA */
+export async function listCardFields(entity: 'deal' | 'lead'): Promise<BitrixCardField[]> {
+  const out: BitrixCardField[] = []
+  const add = (meta: Record<string, FieldMeta>, source: 'card' | 'contact') => {
+    for (const [code, m] of Object.entries(meta)) {
+      if (m.isDeprecated || SKIP_CODE.test(code) || SKIP_TYPE.test(String(m.type))) continue
+      const label = labelOf(code, m)
+      out.push({ code: source === 'contact' ? `contact:${code}` : code, label: source === 'contact' ? `Contato · ${label}` : label, source, type: String(m.type ?? 'string'), custom: code.startsWith('UF_') })
+    }
+  }
+  add(await fieldMeta(entity), 'card')
+  if (entity === 'deal') add(await fieldMeta('contact').catch(() => ({})), 'contact')
+  // comuns primeiro, personalizados depois; nome em ordem alfabética dentro de cada grupo
+  return out.sort((a, b) => Number(a.source === 'contact') - Number(b.source === 'contact') || Number(a.custom) - Number(b.custom) || a.label.localeCompare(b.label, 'pt-BR'))
+}
+
+/** valor do campo como texto legível (lista → rótulo, sim/não, vários valores…); vazio = não informado */
+export function fieldText(v: unknown, m?: FieldMeta): string {
+  if (v == null) return ''
+  if (Array.isArray(v)) return v.map((x) => fieldText(x && typeof x === 'object' && 'VALUE' in x ? (x as { VALUE: unknown }).VALUE : x, m)).filter(Boolean).join(', ')
+  if (typeof v === 'object') return ''
+  const s = String(v).trim()
+  if (!s) return ''
+  const item = m?.items?.find((i) => String(i.ID) === s)
+  if (item) return item.VALUE
+  if (m?.type === 'boolean') return s === 'Y' || s === '1' || s === 'true' ? 'Sim' : 'Não'
+  return s.length > 400 ? `${s.slice(0, 399)}…` : s
 }
 
 export interface SuccessPayload {

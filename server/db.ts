@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { DATA_DIR } from './config'
+import { uid } from './util'
 
 /* SQLite embutido do Node (node:sqlite). Um arquivo só: data/operacao.db */
 export const db = new DatabaseSync(path.join(DATA_DIR, 'operacao.db'))
@@ -40,16 +41,25 @@ CREATE TABLE IF NOT EXISTS instances (
   created_at INTEGER NOT NULL
 );
 
+/* agentes (SDR): identidade, instruções e documentos. Um agente atende vários números (instances.agent_id) */
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT 'Ana',
+  company TEXT NOT NULL DEFAULT '',
+  extra TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_docs (
   id TEXT PRIMARY KEY,
-  instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   slot INTEGER NOT NULL,
   name TEXT NOT NULL,
   content TEXT NOT NULL,
   uploaded_by TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_docs_instance ON agent_docs(instance_id, slot);
 
 CREATE TABLE IF NOT EXISTS leads (
   id TEXT PRIMARY KEY,
@@ -150,6 +160,25 @@ try {
   /* coluna já existe */
 }
 
+for (const sql of [
+  // mídia da mensagem (JSON): como baixar do WhatsApp ou o arquivo local (áudio TTS enviado pelo agente)
+  'ALTER TABLE messages ADD COLUMN media TEXT',
+  // triagem da IA: "personalidade" do lead (0–10), tempo médio de resposta e se agendou/recusou
+  'ALTER TABLE conversations ADD COLUMN hostility INTEGER',
+  'ALTER TABLE conversations ADD COLUMN understanding INTEGER',
+  'ALTER TABLE conversations ADD COLUMN triage TEXT',
+  'ALTER TABLE conversations ADD COLUMN avg_reply_sec INTEGER',
+  // agente responde por áudio (voz sintetizada) em vez de texto
+  'ALTER TABLE agents ADD COLUMN tts INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE agents ADD COLUMN tts_voice TEXT NOT NULL DEFAULT 'nova'",
+]) {
+  try {
+    db.exec(sql)
+  } catch {
+    /* coluna já existe */
+  }
+}
+
 type Row = Record<string, any>
 export const all = <T = Row>(sql: string, ...p: any[]) => db.prepare(sql).all(...p) as unknown as T[]
 export const get = <T = Row>(sql: string, ...p: any[]) => (db.prepare(sql).get(...p) ?? undefined) as T | undefined
@@ -161,3 +190,39 @@ export const json = <T>(s: unknown, fallback: T): T => {
     return fallback
   }
 }
+
+/* ------------------------------ migração: agente por instância -> agentes compartilhados ------------------------------ */
+
+const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Row[]).map((r) => String(r.name))
+for (const t of ['instances', 'leads']) if (!cols(t).includes('agent_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN agent_id TEXT`)
+
+if (cols('agent_docs').includes('instance_id')) {
+  // bancos antigos: cada número ganha um agente com a configuração e os documentos que já tinha (dá para juntar depois, pela interface)
+  db.exec('BEGIN')
+  try {
+    for (const i of all<{ id: string; label: string; agent: string }>('SELECT id, label, agent FROM instances WHERE agent_id IS NULL')) {
+      const cfg = json<{ name?: string; company?: string; extra?: string }>(i.agent, {})
+      const id = uid()
+      const name = (cfg.name ?? '').trim() || 'Ana'
+      run('INSERT INTO agents (id, label, name, company, extra, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, `${name} · ${i.label}`, name, cfg.company ?? '', cfg.extra ?? '', Date.now())
+      run('UPDATE instances SET agent_id = ? WHERE id = ?', id, i.id)
+    }
+    db.exec('ALTER TABLE agent_docs RENAME TO agent_docs_old')
+    db.exec(`CREATE TABLE agent_docs (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      slot INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      content TEXT NOT NULL,
+      uploaded_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`)
+    db.exec('INSERT INTO agent_docs (id, agent_id, slot, name, content, uploaded_by, created_at) SELECT o.id, i.agent_id, o.slot, o.name, o.content, o.uploaded_by, o.created_at FROM agent_docs_old o JOIN instances i ON i.id = o.instance_id WHERE i.agent_id IS NOT NULL')
+    db.exec('DROP TABLE agent_docs_old')
+    db.exec('COMMIT')
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_docs_agent ON agent_docs(agent_id, slot)')

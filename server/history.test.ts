@@ -77,4 +77,15 @@ describe('importação do histórico do WhatsApp', () => {
     assert.equal(running[0].imported, false)
     assert.equal(repo.countRunning(), 3)
   })
+
+  it('"ignorar números não vindos do Bitrix" esconde só as importadas sem card', () => {
+    const names = (rows: { leadName: string | null }[]) => rows.map((c) => c.leadName).sort()
+    // Ativa = prospecção; Maria = importada, mas com card no Bitrix; João Novo = importada, sem card
+    assert.deepEqual(names(repo.listConversations({ state: 'running', onlyBitrix: true })), ['Ativa', 'Maria Souza'])
+    assert.deepEqual(names(repo.listConversations({ state: 'running' })), ['Ativa', 'João Novo', 'Maria Souza'])
+    assert.equal(repo.countRunning(true), 2)
+    assert.deepEqual(names(repo.searchConversations('INSS', 200, true)), []) // a busca respeita o filtro
+    assert.deepEqual(names(repo.searchConversations('INSS', 200, false)), ['João Novo'])
+    assert.deepEqual(names(repo.searchConversations('98765', 200, true)), ['Maria Souza'])
+  })
 })

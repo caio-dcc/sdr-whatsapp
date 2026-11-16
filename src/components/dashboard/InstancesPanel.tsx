@@ -1,7 +1,7 @@
 'use client'
 
 import { memo, useState } from 'react'
-import { ActionIcon, Button, Group, Modal, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Group, Modal, Select, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
 import { IconBrandWhatsapp, IconPlug, IconPlus, IconQrcode, IconRefresh, IconRobot, IconTrash } from '@tabler/icons-react'
@@ -9,14 +9,14 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { Instance } from '@shared/types'
 import { api } from '@/lib/api'
 import { phoneFmt } from '@/lib/format'
-import { qk, useDashboard, useMe } from '@/lib/queries'
+import { qk, useAgents, useDashboard, useMe } from '@/lib/queries'
 import { AgentDrawer } from './AgentDrawer'
 import { QrModal } from './QrModal'
 import { Empty, PanelShell, StatusBadge } from './common'
 
 const toast = (e: unknown) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
 
-const InstanceRow = memo(function InstanceRow({ i, admin, onQr, onAgent, onRemove }: { i: Instance; admin: boolean; onQr: () => void; onAgent: () => void; onRemove: () => void }) {
+const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onAgent, onRemove }: { i: Instance; admin: boolean; agents: { value: string; label: string }[]; onQr: () => void; onAgent: () => void; onRemove: () => void }) {
   const qc = useQueryClient()
   const run = async (fn: () => Promise<unknown>) => {
     try {
@@ -32,7 +32,7 @@ const InstanceRow = memo(function InstanceRow({ i, admin, onQr, onAgent, onRemov
       <Group justify="space-between" wrap="nowrap" align="flex-start">
         <Stack gap={2} miw={0} p={7}>
           <Group gap={6} wrap="nowrap">
-            <IconBrandWhatsapp size={16} color="var(--mantine-color-teal-5)" style={{ flex: 'none' }} />
+            <IconBrandWhatsapp size={16} color="var(--mantine-primary-color-filled)" style={{ flex: 'none' }} />
             <Text size="sm" fw={600} truncate>
               {i.label}
             </Text>
@@ -46,8 +46,19 @@ const InstanceRow = memo(function InstanceRow({ i, admin, onQr, onAgent, onRemov
               {i.lastError}
             </Text>
           )}
-          <Group gap={6} mt={2}>
-            <Switch size="xs" checked={i.agent.enabled} disabled={!admin} onChange={(e) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agent: { enabled: e.currentTarget.checked } } }))} label="Agente SDR" />
+          <Group gap={6} mt={2} wrap="nowrap">
+            <Select
+              size="xs"
+              w={170}
+              aria-label="Agente que atende este número"
+              placeholder="Sem agente"
+              data={agents}
+              value={i.agentId}
+              disabled={!admin}
+              clearable
+              onChange={(v) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agentId: v } }))}
+            />
+            <Switch size="xs" checked={i.agent.enabled} disabled={!admin || !i.agentId} onChange={(e) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agent: { enabled: e.currentTarget.checked } } }))} label="Agente SDR" />
             <Text size="xs" c="dimmed">
               · docs {i.docCounts.join('/')}
             </Text>
@@ -93,6 +104,9 @@ export function InstancesPanel() {
   const [adding, setAdding] = useState(false)
   const [label, setLabel] = useState('')
   const [qrId, setQrId] = useState<string | null>(null)
+  const { data: agents = [] } = useAgents()
+  const agentOptions = agents.map((a) => ({ value: a.id, label: a.label }))
+  const [agentOpen, setAgentOpen] = useState(false)
   const [agentId, setAgentId] = useState<string | null>(null)
   const admin = !!me?.admin
 
@@ -112,7 +126,7 @@ export function InstancesPanel() {
       title: 'Remover conexão',
       children: (
         <Text size="sm">
-          Remover <b>{i.label}</b>? A sessão do WhatsApp e os documentos do agente serão apagados. {i.activeConversations ? `As ${i.activeConversations} conversa(s) abertas serão passadas a outro número, se houver.` : ''}
+          Remover <b>{i.label}</b>? A sessão do WhatsApp será apagada (o agente e seus documentos continuam). {i.activeConversations ? `As ${i.activeConversations} conversa(s) abertas serão passadas a outro número, se houver.` : ''}
         </Text>
       ),
       labels: { confirm: 'Remover', cancel: 'Cancelar' },
@@ -130,21 +144,27 @@ export function InstancesPanel() {
   return (
     <>
       <PanelShell
+        tour="connections"
         title="Conexões de WhatsApp"
         icon={<IconBrandWhatsapp size={16} />}
         count={instances.length}
         right={
-          admin && (
-            <Button size="compact-xs" leftSection={<IconPlus size={13} />} onClick={() => setAdding(true)}>
-              Adicionar
+          <Group gap={6} wrap="nowrap">
+            <Button data-tour="btn-agents" size="compact-xs" variant="light" leftSection={<IconRobot size={13} />} onClick={() => { setAgentId(null); setAgentOpen(true) }}>
+              Agentes
             </Button>
-          )
+            {admin && (
+              <Button data-tour="btn-add-instance" size="compact-xs" leftSection={<IconPlus size={13} />} onClick={() => setAdding(true)}>
+                Adicionar
+              </Button>
+            )}
+          </Group>
         }
       >
         {instances.length ? (
           <div className="flex flex-col gap-1.5 p-2">
             {instances.map((i) => (
-              <InstanceRow key={i.id} i={i} admin={admin} onQr={() => setQrId(i.id)} onAgent={() => setAgentId(i.id)} onRemove={() => remove(i)} />
+              <InstanceRow key={i.id} i={i} admin={admin} agents={agentOptions} onQr={() => setQrId(i.id)} onAgent={() => { setAgentId(i.agentId); setAgentOpen(true) }} onRemove={() => remove(i)} />
             ))}
           </div>
         ) : (
@@ -164,7 +184,7 @@ export function InstancesPanel() {
         </Stack>
       </Modal>
       <QrModal instanceId={qrId} onClose={() => setQrId(null)} />
-      <AgentDrawer instanceId={agentId} onClose={() => setAgentId(null)} />
+      <AgentDrawer open={agentOpen} initialAgentId={agentId} onClose={() => setAgentOpen(false)} />
     </>
   )
 }

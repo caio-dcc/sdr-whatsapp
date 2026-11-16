@@ -1,9 +1,11 @@
 import type { Instance } from '@shared/types'
 import { friendlyError, hasLlm } from '../agent/llm'
 import { runAgent, splitParts } from '../agent/runner'
+import { canSpeak, synthesize } from '../agent/tts'
 import { addMessage, bumpSent, convRaw, getConversation, getInstance, getLead, listMessages, logEvent, operationSettings, patchConversation, setLeadStatus } from '../repo'
 import { clip, errMsg, keyedQueue, rand, sleep } from '../util'
 import * as wa from '../whatsapp/manager'
+import { saveLocal } from '../whatsapp/media'
 import { finishConversation } from './outcome'
 
 /** uma conversa por vez: evita duas respostas do agente em paralelo */
@@ -63,6 +65,24 @@ export async function sendParts(convId: string, parts: string[], author: 'agent'
     const { instanceId, jid } = target(convId)
     await ensureOpen(instanceId)
     const text = parts[i]
+    // agente com voz ligada: a mesma mensagem sai como áudio (se a voz falhar, sai escrita)
+    const agent = author === 'agent' ? getInstance(instanceId)?.agent : undefined
+    if (agent?.tts && canSpeak(text)) {
+      let audio: Buffer | null = null
+      try {
+        audio = await synthesize(text, agent.ttsVoice)
+      } catch (e) {
+        logEvent('tts_failed', `Não foi possível gerar o áudio; a mensagem foi enviada escrita. ${errMsg(e)}`, { conversationId: convId, level: 'warn' })
+      }
+      if (audio) {
+        await wa.typing(instanceId, jid, Math.min(op.replyDelayMax * 1000, Math.max(op.replyDelayMin * 1000, text.length * 40)) * rand(0.85, 1.15), 'recording')
+        const waId = await wa.sendVoice(instanceId, jid, audio)
+        bumpSent(instanceId)
+        addMessage({ conversationId: convId, direction: 'out', author, kind: 'audio', text, waId, media: await saveLocal('audio', 'audio/ogg; codecs=opus', audio) })
+        if (i < parts.length - 1) await sleep(rand(500, 1400))
+        continue
+      }
+    }
     const ms = (author === 'human' ? rand(500, 1200) : Math.min(op.replyDelayMax * 1000, Math.max(op.replyDelayMin * 1000, text.length * 40))) * rand(0.85, 1.15)
     await wa.typing(instanceId, jid, ms)
     const waId = await wa.sendText(instanceId, jid, text)
