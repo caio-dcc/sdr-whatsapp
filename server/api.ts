@@ -14,6 +14,7 @@ import { enqueueLead, pickInstance, pickupPending } from './flows/outbound'
 import { finishConversation, summarize } from './flows/outcome'
 import { ARGUMENTS, analyzeConversation, guideAgent } from './flows/guide'
 import { buildAgentQueue, newLeadIds } from './agent/queue'
+import { listStageCards, startDispatch } from './dispatch'
 import { buildInsights } from './insights'
 import { paymentSettings } from './payments'
 import { readiness } from './readiness'
@@ -369,6 +370,32 @@ api.post('/agents/:id/queue/start', takeover, (req, res) => {
   for (const leadId of ids) enqueueLead(leadId)
   repo.logEvent('first_contact', `Fila do agente “${agent.label}” disparada pela equipe: ${ids.length} lead(s) enfileirado(s).`)
   res.json({ started: ids.length, queue: buildAgentQueue(id) })
+})
+
+/* lista de disparos: cards de uma etapa de um funil do Bitrix, prospectados em ordem pelo agente escolhido */
+api.get('/dispatch/pipelines', takeover, async (_req, res) => {
+  try {
+    const [deal, lead] = await Promise.all([bx.listPipelines('deal'), bx.listPipelines('lead')])
+    res.json({ deal, lead })
+  } catch (e) {
+    bitrixGuard(e)
+  }
+})
+api.get('/dispatch/cards', takeover, async (req, res) => {
+  const b = z.object({ entity: z.enum(['deal', 'lead']), pipeline: z.string().max(20).default('0'), stage: z.string().min(1).max(40) }).parse(req.query)
+  try {
+    res.json(await listStageCards(b.entity, b.pipeline, b.stage))
+  } catch (e) {
+    bitrixGuard(e)
+  }
+})
+api.post('/dispatch/start', takeover, (req, res) => {
+  const b = z.object({ agentId: z.string().min(1), refs: z.array(z.string().max(30)).min(1).max(150) }).parse(req.body)
+  try {
+    res.json({ accepted: startDispatch(b.refs, b.agentId) })
+  } catch (e) {
+    throw bad(errMsg(e))
+  }
 })
 
 /*

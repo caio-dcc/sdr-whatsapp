@@ -639,6 +639,22 @@ export interface AgentDossier {
   behavior: AgentBehavior
 }
 
+/** card de uma etapa do Bitrix na lista de disparos; status = situação do número no sistema (null = ainda não disparado) */
+export interface DispatchCard {
+  ref: string
+  entity: 'deal' | 'lead'
+  title: string | null
+  name: string | null
+  phone: string | null
+  status: LeadStatus | null
+}
+export interface DispatchList {
+  cards: DispatchCard[]
+  truncated: boolean
+  /** cards que o servidor ainda está lendo no Bitrix para colocar na fila */
+  importing: number
+}
+
 /** fila de disparos de um agente: quem espera, quem já foi contatado e o que o sistema fez */
 export interface AgentQueue {
   counts: { new: number; queued: number; contacted: number; replied: number; invalid: number; total: number; contactedToday: number }
