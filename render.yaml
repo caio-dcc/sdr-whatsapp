@@ -39,7 +39,7 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile.render
     dockerCommand: npx next start -p 3200
-    plan: starter
+    plan: free # só o painel; dorme após 15 min sem acesso e acorda ao abrir. O servidor (WhatsApp) é o que precisa ficar ligado
     autoDeploy: true
     envVars:
       - { key: PORT, value: "3200" }
