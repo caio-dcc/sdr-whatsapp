@@ -1,6 +1,6 @@
 import { tool, type StructuredToolInterface } from '@langchain/core/tools'
 import { z } from 'zod'
-import type { Instance, Outcome, OutcomeKind } from '@shared/types'
+import type { ConvStage, Instance, Lead, Message, Outcome, OutcomeKind } from '@shared/types'
 import { addMeeting, bitrixSettings, convRaw, destinationForLead, getConversation, getLead, listMessages, logEvent, meetingForConversation, operationSettings, patchConversation, patchLead, patchMeeting, sellers } from '../repo'
 import { bitrixConfigured, createSuccessItem, notifyUser } from '../bitrix'
 import { amountsIn, createPaymentLink, fmtBRL, paymentConfigured } from '../payments'
@@ -13,6 +13,9 @@ import { classifyReply } from '../flows/classify'
 /*
  * Ferramentas do SDR (LangChain). Efeitos que dependem de a mensagem final sair antes (encerrar conversa, passar
  * para humano) ficam em `pending` e são aplicados pelo fluxo depois do envio.
+ *
+ * Tudo o que toca o banco passa por `ToolIO`: no envio real é o banco (dbIO); no playground dos agentes é memória, e os
+ * efeitos externos (consulta paga, Bitrix, link de pagamento) são simulados (`simulate`): nada é gravado nem cobrado.
  */
 
 export interface Pending {
@@ -22,19 +25,55 @@ export interface Pending {
   handoff?: string
 }
 
+/** o que as ferramentas leem e gravam da conversa */
+export interface ToolIO {
+  /** playground: nada é gravado e os efeitos externos (consulta paga, Bitrix, pagamento) são simulados */
+  simulate: boolean
+  lead(): Lead
+  patchLead(p: { name?: string; cpf?: string; data?: Record<string, unknown>; bitrixId?: string }): void
+  messages(limit: number): Message[]
+  /** etapa de confirmação de fechamento de contrato */
+  closing(): { stage: ConvStage; since: number | null }
+  setClosing(on: boolean): void
+  /** registra a reunião da conversa (substitui a anterior) */
+  scheduleMeeting(m: { title: string; startTs: number; endTs: number; assigneeId: string | null; notes: string }): void
+  log(type: string, text: string): void
+}
+
+/** ferramentas ligadas ao banco (envio real) */
+export function dbIO(ctx: { conversationId: string; leadId: string }): ToolIO {
+  const { conversationId, leadId } = ctx
+  return {
+    simulate: false,
+    lead: () => getLead(leadId)!,
+    patchLead: (p) => patchLead(leadId, p),
+    messages: (n) => listMessages(conversationId, n),
+    closing: () => ({ stage: getConversation(conversationId)?.stage ?? 'engaged', since: convRaw(conversationId)?.closing_since ?? null }),
+    setClosing: (on) => void patchConversation(conversationId, on ? { stage: 'closing', closingSince: Date.now() } : { stage: 'engaged', closingSince: null }),
+    scheduleMeeting: (m) => {
+      const old = meetingForConversation(conversationId)
+      if (old) patchMeeting(old.id, { status: 'cancelled' })
+      addMeeting({ conversationId, leadId, ...m })
+    },
+    log: (type, text) => logEvent(type, text, { conversationId }),
+  }
+}
+
 export interface ToolCtx {
   instance: Instance
   conversationId: string
   leadId: string
   pending: Pending
+  /** padrão: o banco. O playground injeta uma versão em memória */
+  io?: ToolIO
 }
 
 const ok = (s: string) => s
 const dayRe = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/
 
 /** o cliente afirmou, sem ambiguidade, que quer fechar? (regras estritas; a IA só confirma quando não há "não") */
-async function clientConfirmedClosing(convId: string, since: number): Promise<boolean> {
-  const replies = listMessages(convId, 20).filter((m) => m.direction === 'in' && m.author === 'lead' && m.ts > since)
+async function clientConfirmedClosing(io: ToolIO, since: number): Promise<boolean> {
+  const replies = io.messages(20).filter((m) => m.direction === 'in' && m.author === 'lead' && m.ts > since)
   const last = replies[replies.length - 1]
   if (!last) return false
   const t = ` ${fold(last.text).replace(/[^a-z0-9]+/g, ' ').trim()} `
@@ -44,7 +83,8 @@ async function clientConfirmedClosing(convId: string, since: number): Promise<bo
 }
 
 export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
-  const lead = () => getLead(ctx.leadId)!
+  const io = ctx.io ?? dbIO(ctx)
+  const lead = () => io.lead()
   const op = operationSettings()
 
   return [
@@ -69,12 +109,8 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
         if (noTeam && (startTs < Date.now() + 30 * 60_000 || !op.meetingHours.days.includes(p.dow) || p.hm < op.meetingHours.start || p.hm >= op.meetingHours.end)) return `Não foi possível agendar: horário passado ou fora do atendimento (${op.meetingHours.start}–${op.meetingHours.end}, dias úteis). Combine outro horário com o cliente e chame agendar_reuniao de novo.`
         const r = noTeam ? ({ ok: true, seller: null, endTs: startTs + op.meetingMinutes * 60_000 } as const) : pickSeller(startTs, a.advogado)
         if (!r.ok) return `Não foi possível agendar: ${r.reason} Chame horarios_disponiveis e ofereça outro horário.`
-        const old = meetingForConversation(ctx.conversationId)
-        if (old) patchMeeting(old.id, { status: 'cancelled' })
         const l = lead()
-        const meet = addMeeting({
-          conversationId: ctx.conversationId,
-          leadId: ctx.leadId,
+        io.scheduleMeeting({
           title: `Reunião SDR — ${l.name ?? l.phone}${a.assunto ? ` (${clip(a.assunto, 60)})` : ''}`,
           startTs,
           endTs: r.endTs,
@@ -82,8 +118,8 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
           notes: a.assunto ?? '',
         })
         ctx.pending.outcome = { outcome: 'success', kind: 'meeting', note: `Reunião em ${fmtBr(startTs)} com ${r.seller?.name ?? 'advogado a definir pela equipe'}` }
-        logEvent('meeting', `Reunião agendada: ${fmtBr(startTs)} com ${r.seller?.name ?? 'advogado a definir'}`, { conversationId: ctx.conversationId })
-        return ok(r.seller ? `Reunião agendada para ${fmtBr(meet.startTs)} com ${r.seller.name}. Confirme ao cliente apenas o dia e o horário, agradeça e despeça-se (não pergunte contato nem prometa link). A conversa será encerrada como sucesso.` : `Reunião registrada para ${fmtBr(meet.startTs)}; um advogado da equipe será definido e entrará em contato. Confirme ao cliente apenas o dia e o horário (não cite nome de advogado nem link), agradeça e despeça-se. A conversa será encerrada como sucesso.`)
+        io.log('meeting', `Reunião agendada: ${fmtBr(startTs)} com ${r.seller?.name ?? 'advogado a definir'}`)
+        return ok(r.seller ? `Reunião agendada para ${fmtBr(startTs)} com ${r.seller.name}. Confirme ao cliente apenas o dia e o horário, agradeça e despeça-se (não pergunte contato nem prometa link). A conversa será encerrada como sucesso.` : `Reunião registrada para ${fmtBr(startTs)}; um advogado da equipe será definido e entrará em contato. Confirme ao cliente apenas o dia e o horário (não cite nome de advogado nem link), agradeça e despeça-se. A conversa será encerrada como sucesso.`)
       },
       {
         name: 'agendar_reuniao',
@@ -97,12 +133,15 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
         const cpf = validCpf(a.cpf)
         if (!cpf) return 'CPF inválido. Peça ao cliente para conferir e enviar novamente.'
         const l = lead()
-        const said = listMessages(ctx.conversationId, 100)
+        const said = io
+          .messages(100)
           .filter((m) => m.direction === 'in' && m.author === 'lead')
           .flatMap((m) => findCpfs(m.text))
         // sigilo: só se consulta o CPF que o próprio cliente informou nesta conversa
         if (!said.includes(cpf) && l.cpf !== cpf) return 'Recusado: só é permitido consultar o CPF que o próprio cliente informou nesta conversa. Peça que ele envie o CPF dele.'
-        if (l.cpf !== cpf) patchLead(l.id, { cpf })
+        if (l.cpf !== cpf) io.patchLead({ cpf })
+        // playground: a consulta é paga/externa, então não roda
+        if (io.simulate) return 'Consulta simulada no playground (nada foi pesquisado nem cobrado): nenhum processo encontrado para este CPF. Diga ao cliente que a busca é limitada e que um especialista confere melhor na reunião.'
         try {
           return formatLegal(await searchProcessesByCpf(cpf))
         } catch (e) {
@@ -119,7 +158,7 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
     tool(
       async (a: { nome?: string; cpf?: string; observacoes?: string }) => {
         const cpf = a.cpf ? validCpf(a.cpf) : null
-        patchLead(ctx.leadId, { name: a.nome?.trim() || undefined, cpf: cpf ?? undefined, data: a.observacoes ? { observacoes: clip(a.observacoes, 400) } : undefined })
+        io.patchLead({ name: a.nome?.trim() || undefined, cpf: cpf ?? undefined, data: a.observacoes ? { observacoes: clip(a.observacoes, 400) } : undefined })
         return a.cpf && !cpf ? 'Dados salvos, mas o CPF informado parece inválido; peça confirmação.' : 'Dados do cliente atualizados.'
       },
       {
@@ -132,7 +171,7 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
     tool(
       async (a: { resumo?: string }) => {
         if (!sellers().length) return 'Nenhum vendedor cadastrado para receber o fechamento. Use chamar_atendente_humano.'
-        patchConversation(ctx.conversationId, { stage: 'closing', closingSince: Date.now() })
+        io.setClosing(true)
         return `Etapa de confirmação iniciada${a.resumo ? ` (${clip(a.resumo, 120)})` : ''}. Agora pergunte ao cliente, de forma clara e simples, se ele quer mesmo fechar contrato e que um vendedor falará com ele com prioridade. NÃO chame confirmar_fechamento_contrato ainda: espere a resposta dele.`
       },
       {
@@ -144,9 +183,9 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
 
     tool(
       async (a: { observacao?: string }) => {
-        const raw = convRaw(ctx.conversationId)
-        if (getConversation(ctx.conversationId)?.stage !== 'closing' || !raw?.closing_since) return 'Recusado: a confirmação não foi iniciada. Chame iniciar_confirmacao_fechamento e pergunte ao cliente primeiro.'
-        if (!(await clientConfirmedClosing(ctx.conversationId, raw.closing_since))) return 'Recusado: o cliente ainda não confirmou claramente que quer fechar contrato. Pergunte e aguarde a resposta dele.'
+        const c = io.closing()
+        if (c.stage !== 'closing' || !c.since) return 'Recusado: a confirmação não foi iniciada. Chame iniciar_confirmacao_fechamento e pergunte ao cliente primeiro.'
+        if (!(await clientConfirmedClosing(io, c.since))) return 'Recusado: o cliente ainda não confirmou claramente que quer fechar contrato. Pergunte e aguarde a resposta dele.'
         ctx.pending.outcome = { outcome: 'success', kind: 'contract', note: a.observacao ? clip(a.observacao, 300) : 'Cliente confirmou que quer fechar contrato' }
         return 'Fechamento confirmado. Avise o cliente que um vendedor entrará em contato em breve, com prioridade, e despeça-se. A conversa será encerrada como sucesso e o vendedor será avisado no Bitrix.'
       },
@@ -159,7 +198,7 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
 
     tool(
       async () => {
-        patchConversation(ctx.conversationId, { stage: 'engaged', closingSince: null })
+        io.setClosing(false)
         return 'Confirmação cancelada. Volte a oferecer a reunião com um vendedor.'
       },
       { name: 'cancelar_fechamento', description: 'Use quando o cliente disser que ainda não quer fechar contrato.', schema: z.object({}) },
@@ -201,18 +240,18 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
       async (a: { valor: number; descricao?: string }) => {
         const manual = manualOf(lead())
         if (!manual || manual.kind === 'sdr') return 'Não se aplica: link de pagamento só existe nas finalidades Cobrança, Negociação e Venda.'
-        if (!paymentConfigured()) return 'Link de pagamento não configurado. Diga ao cliente que um atendente enviará o link e use chamar_atendente_humano.'
+        if (!paymentConfigured() && !io.simulate) return 'Link de pagamento não configurado. Diga ao cliente que um atendente enviará o link e use chamar_atendente_humano.'
         const valor = Math.round(Number(a.valor) * 100) / 100
         if (!(valor > 0)) return 'Valor inválido.'
         // fidelidade: só cobra um valor que está no card/formulário ou que foi dito na conversa
-        const known = [...Object.values(cardOf(lead())), ...Object.values(lead().data).filter((v): v is string => typeof v === 'string'), ...listMessages(ctx.conversationId, 100).filter((m) => m.author !== 'system').map((m) => m.text)].flatMap(amountsIn)
+        const known = [...Object.values(cardOf(lead())), ...Object.values(lead().data).filter((v): v is string => typeof v === 'string'), ...io.messages(100).filter((m) => m.author !== 'system').map((m) => m.text)].flatMap(amountsIn)
         if (!known.some((k) => Math.abs(k - valor) < 0.01)) return `Recusado: ${fmtBRL(valor)} não consta no card, no formulário nem na conversa. Confirme o valor com o cliente (ou use o do card) antes de gerar o link.`
         try {
-          const link = await createPaymentLink({ amount: valor, description: a.descricao?.trim() || `Pagamento ${manual.company || ''}`.trim(), reference: ctx.conversationId, name: lead().name, phone: lead().phone })
-          patchLead(ctx.leadId, { data: { paymentLink: link, paymentAmount: valor } })
+          const link = io.simulate ? `https://pagamento.exemplo.invalid/simulado?valor=${valor.toFixed(2)}` : await createPaymentLink({ amount: valor, description: a.descricao?.trim() || `Pagamento ${manual.company || ''}`.trim(), reference: ctx.conversationId, name: lead().name, phone: lead().phone })
+          io.patchLead({ data: { paymentLink: link, paymentAmount: valor } })
           ctx.pending.link = link
           ctx.pending.outcome = { outcome: 'success', kind: 'payment', note: `Link de pagamento de ${fmtBRL(valor)} enviado` }
-          logEvent('payment', `Link de pagamento de ${fmtBRL(valor)} gerado.`, { conversationId: ctx.conversationId })
+          io.log('payment', `Link de pagamento de ${fmtBRL(valor)} gerado.`)
           return `Link gerado: ${link}\nEscreva ao cliente o valor (${fmtBRL(valor)}) e inclua este link EXATAMENTE como está na mensagem. Depois despeça-se: a conversa será encerrada como concluída.`
         } catch (e) {
           return `Não foi possível gerar o link: ${e instanceof Error ? e.message : String(e)}. Diga que um atendente enviará o link e use chamar_atendente_humano.`
@@ -228,13 +267,18 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
     tool(
       async (a: { titulo: string; observacoes?: string }) => {
         const l = lead()
+        if (io.simulate) {
+          if ((l.data as { cardCreated?: unknown }).cardCreated) return `O card já foi criado (${String((l.data as { cardCreated?: unknown }).cardCreated)}).`
+          io.patchLead({ data: { cardCreated: 'deal:0' } })
+          return 'Card criado no Bitrix (negócio #0, simulado: nada foi gravado). Não diga isso ao cliente; siga a conversa.'
+        }
         if (!bitrixConfigured()) return 'Bitrix não configurado: não é possível criar o card. Use chamar_atendente_humano se for importante.'
         if ((l.data as { cardCreated?: unknown }).cardCreated) return `O card já foi criado (${String((l.data as { cardCreated?: unknown }).cardCreated)}).`
         try {
           const lines = [a.observacoes?.trim(), `Telefone: +${l.phone}`, ...Object.entries(cardOf(l)).map(([k, v]) => `${k}: ${clip(v, 200)}`)].filter(Boolean).join('\n')
           const made = await createSuccessItem({ title: clip(a.titulo.trim() || `WhatsApp — ${l.name ?? l.phone}`, 120), name: l.name, phone: l.phone, comments: lines, dest: destinationForLead(l.id) })
-          patchLead(l.id, { bitrixId: `${made.entity}:${made.id}`, data: { cardCreated: `${made.entity}:${made.id}` } })
-          logEvent('bitrix', `Card criado pelo agente: ${made.entity} #${made.id}.`, { conversationId: ctx.conversationId })
+          io.patchLead({ bitrixId: `${made.entity}:${made.id}`, data: { cardCreated: `${made.entity}:${made.id}` } })
+          io.log('bitrix', `Card criado pelo agente: ${made.entity} #${made.id}.`)
           return `Card criado no Bitrix (${made.entity === 'deal' ? 'negócio' : 'lead'} #${made.id}). Não diga isso ao cliente; siga a conversa.`
         } catch (e) {
           return `Não foi possível criar o card: ${e instanceof Error ? e.message : String(e)}`
@@ -251,6 +295,10 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
       async (a: { mensagem: string }) => {
         const sent = Number((lead().data as { messengerNotices?: unknown }).messengerNotices ?? 0)
         if (sent >= 3) return 'Limite de avisos desta conversa atingido (3).'
+        if (io.simulate) {
+          io.patchLead({ data: { messengerNotices: sent + 1 } })
+          return 'Equipe avisada no messenger do Bitrix (simulado: nada foi enviado). Não diga isso ao cliente.'
+        }
         if (!bitrixConfigured()) return 'Bitrix não configurado: não foi possível avisar a equipe.'
         const ids = new Set([...sellers().map((s) => s.bitrixUserId).filter((x): x is string => !!x), ...bitrixSettings().notifyUserIds])
         if (!ids.size) return 'Ninguém cadastrado para receber o aviso (Permissões → vendedor com ID do Bitrix, ou Configurações → Avisar também).'
@@ -258,8 +306,8 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
         const text = `📣 Aviso do SDR (WhatsApp) — ${l.name ?? 'Cliente'} (+${l.phone})\n${clip(a.mensagem, 600)}`
         let ok = 0
         for (const id of ids) await notifyUser(id, text).then(() => ok++).catch(() => undefined)
-        patchLead(l.id, { data: { messengerNotices: sent + 1 } })
-        logEvent('bitrix', `Aviso enviado no messenger do Bitrix a ${ok} pessoa(s).`, { conversationId: ctx.conversationId })
+        io.patchLead({ data: { messengerNotices: sent + 1 } })
+        io.log('bitrix', `Aviso enviado no messenger do Bitrix a ${ok} pessoa(s).`)
         return ok ? `Equipe avisada no messenger do Bitrix (${ok}). Não diga isso ao cliente.` : 'Não foi possível entregar o aviso no Bitrix.'
       },
       {

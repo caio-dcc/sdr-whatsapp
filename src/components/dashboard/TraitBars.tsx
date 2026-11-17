@@ -50,9 +50,11 @@ export function TraitBars({ conv }: { conv: Conversation }) {
           {TRIAGE_LABEL[t.triage]}
         </Badge>
       </Group>
-      <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-3">
-        <Bar label="Nível de hostilidade do lead" value={t.hostility} color={tone(t.hostility, false)} right={`${t.hostility}/10`} hint="0 = cordial · 10 = agressivo (xingamentos, ameaça de denunciar ou bloquear). A IA reavalia a cada resposta do lead." />
-        <Bar label="Entendimento sobre o assunto" value={t.understanding} color={tone(t.understanding, true)} right={`${t.understanding}/10`} hint="0 = não entendeu o assunto nem quem somos · 10 = entendeu bem e fala com propriedade do tema." />
+      <div className="grid grid-cols-1 gap-x-5 gap-y-2.5 sm:grid-cols-3 xl:grid-cols-5">
+        <Bar label="Tom de voz" value={10 - t.hostility} color={tone(10 - t.hostility, true)} right={`${10 - t.hostility}/10`} hint="10 = cordial · 0 = agressivo (xingamentos, grosseria, ameaça de denunciar ou bloquear). A IA reavalia a cada resposta do lead." />
+        <Bar label="Boa recepção" value={t.reception} color={tone(t.reception, true)} right={`${t.reception}/10`} hint="Como o lead recebeu a abordagem: 0 = recebeu mal, ignorou ou cortou · 10 = recebeu bem e abriu espaço para conversar." />
+        <Bar label="Temperatura" value={t.temperature} color={tone(t.temperature, true)} right={`${t.temperature}/10`} hint="0 = frio (sem interesse, quer parar) · 10 = quente (pergunta, negocia, quer agendar ou fechar)." />
+        <Bar label="Compreensão" value={t.understanding} color={tone(t.understanding, true)} right={`${t.understanding}/10`} hint="Quanto o lead entendeu da explicação do bot: 0 = não entendeu o assunto nem quem somos · 10 = entendeu bem e fala com propriedade do tema." />
         <Bar
           label="Demora para responder"
           value={slow}

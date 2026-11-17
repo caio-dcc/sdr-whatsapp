@@ -8,7 +8,7 @@ import { manualOf } from '../agent/prompt'
 import { classifyReply } from './classify'
 import { agentMessages, confirmText, reAskText, respond, sendFixed } from './converse'
 import { finishConversation } from './outcome'
-import { scheduleAssess, touchReplyTime } from './triage'
+import { isHostileText, scheduleAssess, touchReplyTime } from './triage'
 
 /** junta mensagens seguidas do cliente: só responde depois de `debounceSeconds` de silêncio */
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -62,14 +62,14 @@ export async function onIncoming(m: Incoming) {
 
   const lead = getLead(conv.leadId)
   // SDR manual: não há confirmação de identidade obrigatória; qualquer resposta já segue a conversa
-  if (conv.stage === 'confirming' && lead && manualOf(lead)?.kind === 'sdr') {
+  if (conv.stage === 'confirming' && lead && manualOf(lead)?.kind === 'sdr' && !manualOf(lead)?.confirm) {
     patchConversation(conv.id, { stage: 'engaged' })
     conv.stage = 'engaged'
   }
   // prospecção manual com instrução PERSONALIZADA da equipe: a instrução vale já na 1ª resposta do cliente,
   // então não há reconfirmação com texto fixo (que ignoraria a instrução); a IA responde seguindo a ordem
   const man = lead ? manualOf(lead) : null
-  if (conv.stage === 'confirming' && man && man.instruction.trim() !== (MANUAL_KINDS.find((k) => k.value === man.kind)?.instruction ?? '')) {
+  if (conv.stage === 'confirming' && man && !man.confirm && man.instruction.trim() !== (MANUAL_KINDS.find((k) => k.value === man.kind)?.instruction ?? '')) {
     const v0 = m.text ? await classifyReply(m.text, 'confirming', lastAgentText(conv.id)) : 'neutral'
     if (v0 !== 'wrong' && v0 !== 'stop') {
       patchConversation(conv.id, { stage: 'engaged' })
@@ -83,6 +83,11 @@ export async function onIncoming(m: Incoming) {
   }
   const verdict = m.text ? await classifyReply(m.text, stage, lastAgentText(conv.id)) : 'neutral'
 
+  // xingamento/grosseria: o motivo do encerramento é a agressividade, não "número errado" nem "resposta negativa"
+  if ((verdict === 'wrong' || verdict === 'stop') && m.text && isHostileText(m.text)) {
+    await finishConversation(conv.id, 'failed', OPTOUT_RE.test(m.text) ? 'opt_out' : 'declined', `O cliente foi agressivo e xingou: “${m.text.slice(0, 120)}”`)
+    return void scheduleAssess(conv.id, 500) // reavalia já com o encerramento gravado
+  }
   if (verdict === 'wrong') return void (await finishConversation(conv.id, 'failed', 'wrong_contact', 'O cliente disse que não é a pessoa / número errado'))
   if (verdict === 'stop') return void (await finishConversation(conv.id, 'failed', OPTOUT_RE.test(m.text) ? 'opt_out' : 'declined', `Resposta negativa: “${m.text.slice(0, 120)}”`))
 

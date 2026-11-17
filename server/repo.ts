@@ -498,7 +498,11 @@ const CONV_SELECT = `SELECT c.*, l.name AS lead_name, l.phone AS lead_phone, l.b
 const toConv = (r: any): Conversation => ({
   id: r.id,
   score: scoreOf({ stage: r.stage, unanswered: r.unanswered, needsHuman: !!r.needs_human, inCount: r.in_count, lastMessageAt: r.last_message_at, hasMeeting: !!r.has_meeting }),
-  traits: r.triage ? { hostility: r.hostility ?? 0, understanding: r.understanding ?? 5, avgReplySeconds: r.avg_reply_sec ?? null, triage: r.triage as Triage } : r.avg_reply_sec != null ? { hostility: 0, understanding: 5, avgReplySeconds: r.avg_reply_sec, triage: 'undecided' } : null,
+  traits: r.triage
+    ? { hostility: r.hostility ?? 0, understanding: r.understanding ?? 5, reception: r.reception ?? 5, temperature: r.temperature ?? 5, avgReplySeconds: r.avg_reply_sec ?? null, triage: r.triage as Triage }
+    : r.avg_reply_sec != null
+      ? { hostility: 0, understanding: 5, reception: 5, temperature: 5, avgReplySeconds: r.avg_reply_sec, triage: 'undecided' }
+      : null,
   leadId: r.lead_id,
   leadName: r.lead_name,
   leadPhone: r.lead_phone,
@@ -638,6 +642,8 @@ type ConvPatch = Partial<{
   firstReplyAt: number | null
   hostility: number | null
   understanding: number | null
+  reception: number | null
+  temperature: number | null
   triage: Triage | null
   avgReplySec: number | null
 }>
@@ -661,6 +667,8 @@ const COLS: Record<keyof ConvPatch, string> = {
   firstReplyAt: 'first_reply_at',
   hostility: 'hostility',
   understanding: 'understanding',
+  reception: 'reception',
+  temperature: 'temperature',
   triage: 'triage',
   avgReplySec: 'avg_reply_sec',
 }

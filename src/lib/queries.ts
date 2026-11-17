@@ -1,7 +1,7 @@
 'use client'
 
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
-import type { Agent, AgentHookLink, AllSettings, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
+import type { Agent, AgentDossier, AgentHookLink, AllSettings, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
 import { api, ApiError } from './api'
 
 export const qk = {
@@ -49,6 +49,10 @@ export const useClients = () => useQuery({ queryKey: ['clients'], queryFn: () =>
 export const useAgentHooks = (agentId: string | null, enabled = true) =>
   useQuery({ queryKey: ['agent-hooks', agentId], queryFn: () => api<AgentHookLink[]>(`/agents/${agentId}/hooks`), enabled: !!agentId && enabled, staleTime: 10_000 })
 
+/** dossiê do agente (identidade, números, webhooks, documentos, desempenho e comportamento) */
+export const useDossier = (agentId: string | null) =>
+  useQuery({ queryKey: ['dossier', agentId], queryFn: () => api<AgentDossier>(`/agents/${agentId}/dossier`), enabled: !!agentId, staleTime: 15_000, refetchInterval: 60_000 })
+
 export const useAgents = () => useQuery({ queryKey: qk.agents, queryFn: () => api<Agent[]>('/agents'), staleTime: 30_000 })
 
 export const useCollaborators =(enabled = true) => useQuery({ queryKey: qk.collaborators, queryFn: () => api<Collaborator[]>('/collaborators'), enabled })
@@ -75,6 +79,7 @@ export function onRealtime(client: QueryClient, batch: RealtimeMsg[]) {
       dash = true
       void client.invalidateQueries({ queryKey: qk.agents })
       void client.invalidateQueries({ queryKey: ['docs'] })
+      void client.invalidateQueries({ queryKey: ['dossier'] })
     }
   }
   if (dash) void client.invalidateQueries({ queryKey: qk.dashboard })

@@ -1,7 +1,8 @@
 'use client'
 
 import { memo, useState } from 'react'
-import { ActionIcon, Button, Group, Modal, Select, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Group, Modal, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
 import { IconBrandWhatsapp, IconPlug, IconPlus, IconQrcode, IconRefresh, IconRobot, IconTrash } from '@tabler/icons-react'
@@ -50,7 +51,8 @@ const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onRemove
             </Text>
           )}
           <Group gap="md" mt={6} wrap="nowrap" w="100%">
-            <Select
+            <OptionPicker
+              forceSelect
               size="xs"
               flex={1}
               miw={170}
@@ -175,7 +177,7 @@ export function InstancesPanel() {
       <Modal opened={adding} onClose={() => setAdding(false)} title="Nova conexão de WhatsApp" centered size="sm">
         <Stack>
           <TextInput label="Nome da conexão" placeholder="Ex.: Comercial 01" value={label} onChange={(e) => setLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && label.trim() && create()} />
-          <Select label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agentOptions} value={newAgent} onChange={setNewAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
+          <OptionPicker forceSelect label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agentOptions} value={newAgent} onChange={setNewAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
           <Text size="xs" c="dimmed">
             Depois de criar, vincule o número pelo QR code (WhatsApp → Aparelhos conectados) ou por código de pareamento.
           </Text>

@@ -15,6 +15,7 @@ const VERDICT = z.object({
 const SYSTEM = `Você é um revisor. Recebe a ORDEM que a equipe deu a um SDR e a MENSAGEM que o SDR escreveu ao cliente.
 Diga se a mensagem cumpre TODOS os pontos da ordem (inclusive o que a ordem pede para afirmar ou o nome/papel que pede para usar) e se o tom combina com o pedido.
 Aceitável: cumprir a ordem com outras palavras. NÃO aceitável: ignorar um ponto da ordem; copiar a ordem ao pé da letra; usar verbos de comando da ordem ("apresente-se", "diga que…") como se fossem texto para o cliente; citar que recebeu uma ordem.
+Uma ordem NÃO proíbe o que ela não menciona: não reprove a mensagem por incluir algo a mais que não contraria a ordem (ex.: citar o motivo do contato, ser mais calorosa). Reprove só se faltar um ponto da ordem ou se a mensagem a contrariar expressamente. Só use o que está escrito na ORDEM: nunca invente exigências ou proibições.
 Não avalie nada além disso.`
 
 /** { ok: true } também quando o revisor não está disponível (a mensagem segue sem a conferência) */

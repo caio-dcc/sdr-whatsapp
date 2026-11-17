@@ -2,11 +2,13 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage }
 import type { Conversation, Instance, Lead, Message } from '@shared/types'
 import { getLead, logEvent } from '../repo'
 import { digits, errMsg, validCpf } from '../util'
+import { firstNameOf } from '@shared/opening'
+import { fixPerson, issuesOf, stripUngrounded } from './guard'
 import { followsOrder } from './judge'
 import { createModel, hasLlm, modelWithFallbacks, slot, textOf } from './llm'
-import { compilePrompt } from './prompt'
+import { compilePrompt, groundedText } from './prompt'
 import { retrieveDocs } from './retriever'
-import { buildTools, type Pending } from './tools'
+import { buildTools, type Pending, type ToolIO } from './tools'
 
 export interface RunResult {
   text: string
@@ -96,10 +98,29 @@ export function splitParts(text: string, max: number) {
 /** soma dos tokens de uma resposta (os provedores informam em usage_metadata) */
 const tokensOf = (r: AIMessage) => ({ input: r.usage_metadata?.input_tokens ?? 0, output: r.usage_metadata?.output_tokens ?? 0 })
 
-export async function runAgent(input: { instance: Instance; conversation: Conversation; lead: Lead; history: Message[]; instruction?: string; summary?: string }): Promise<RunResult> {
-  const { instance, conversation, lead } = input
-  const pending: Pending = {}
-  const tools = buildTools({ instance, conversationId: conversation.id, leadId: lead.id, pending })
+export interface RunInput {
+  instance: Instance
+  conversation: Conversation
+  lead: Lead
+  history: Message[]
+  instruction?: string
+  summary?: string
+  /** playground dos agentes: estado em memória (nada é gravado no banco nem nos eventos) */
+  io?: ToolIO
+  /** playground: onde as ferramentas registram desfecho/transferência (o chamador lê depois) */
+  pending?: Pending
+  /** playground: recebe os avisos do sistema (revisor reprovou, conferência reescreveu…) em vez de gravá-los como eventos */
+  onNote?: (text: string) => void
+}
+
+export async function runAgent(input: RunInput): Promise<RunResult> {
+  const { instance, conversation } = input
+  const io = input.io
+  const lead = io ? io.lead() : input.lead
+  const pending: Pending = input.pending ?? {}
+  // playground: nada vai para a tabela de eventos; os avisos voltam por onNote
+  const log = (type: string, text: string, o?: Parameters<typeof logEvent>[2]) => (io ? input.onNote?.(text) : void logEvent(type, text, o))
+  const tools = buildTools({ instance, conversationId: conversation.id, leadId: lead.id, pending, io })
   const byName = new Map(tools.map((t) => [t.name, t]))
   const callOpts = { temperature: 0.4, maxTokens: 500 }
   // com ferramentas, e com provedor reserva (LangChain withFallbacks) se o principal falhar
@@ -149,8 +170,8 @@ export async function runAgent(input: { instance: Instance; conversation: Conver
     res = await invoke(plain)
   }
 
-  if (toolCalls.length) logEvent('agent_tools', `Ferramentas: ${toolCalls.map((c) => c.name).join(', ')}`, { conversationId: conversation.id, data: toolCalls })
-  const cpf = getLead(lead.id)?.cpf
+  if (toolCalls.length) log('agent_tools', `Ferramentas: ${toolCalls.map((c) => c.name).join(', ')}`, { conversationId: conversation.id, data: toolCalls })
+  const cpf = io ? io.lead().cpf : getLead(lead.id)?.cpf
   const fresh = cpf ? digits(cpf) : null
   const clean = (r: AIMessage) => guardOutput(formatForWhatsApp(sanitizeReply(textOf(r.content))), fresh)
   let text = clean(res)
@@ -167,9 +188,30 @@ export async function runAgent(input: { instance: Instance; conversation: Conver
       msgs.push(new AIMessage(text), new HumanMessage(`REVISÃO: sua mensagem NÃO cumpriu a ordem da equipe${v.faltou ? ` (${v.faltou})` : ''}. Reescreva por completo, cumprindo TODA a ordem, com as suas palavras. Somente o texto.`))
       const again = clean(await invoke(plain))
       if (again) {
-        logEvent('agent_check', 'O revisor reprovou a mensagem (não cumpria a ordem da equipe); foi reescrita.', { conversationId: conversation.id })
+        log('agent_check', 'O revisor reprovou a mensagem (não cumpria a ordem da equipe); foi reescrita.', { conversationId: conversation.id })
         text = again
       }
+    }
+  }
+  // barreira determinística: 1ª pessoa ("Estou falando com…?", nunca "Você está falando com…?") e fatos sem base (valor/protocolo/processo inventados)
+  if (text && !silentOk) {
+    const voice = { agent: instance.agent.name.trim() || 'Ana', lead: firstNameOf(lead.name), company: instance.agent.company }
+    const clientTexts = input.history.filter((m) => m.direction === 'in' && m.author === 'lead').map((m) => m.text)
+    const grounded = groundedText(instance, lead, { clientTexts, toolTexts: toolCalls.map((c) => c.result), instruction: input.instruction })
+    const bad = issuesOf(text, { voice, grounded })
+    if (bad.length) {
+      msgs.push(new AIMessage(text), new HumanMessage(`REVISÃO: ${bad.join('; ')}. Reescreva por completo, em 1ª pessoa e sem citar dados que não tenha. Somente o texto.`))
+      const again = clean(await invoke(plain))
+      if (again) {
+        log('agent_check', `A conferência reprovou a mensagem (${bad[0]}); foi reescrita.`, { conversationId: conversation.id })
+        text = again
+      }
+    }
+    // último recurso: corrige a pessoa e corta as frases com fato sem base; sem nada aproveitável, passa a conversa para uma pessoa
+    text = stripUngrounded(fixPerson(text, voice), grounded)
+    if (!text && !pending.handoff) {
+      pending.handoff = 'A IA só conseguiu responder citando valor/protocolo/processo sem base nos dados; um atendente precisa continuar.'
+      log('agent_check', pending.handoff, { conversationId: conversation.id, level: 'warn' })
     }
   }
   // o link de pagamento gerado PRECISA chegar ao cliente, mesmo que o modelo esqueça de escrevê-lo

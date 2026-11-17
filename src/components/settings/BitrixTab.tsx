@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, Card, CopyButton, Group, MultiSelect, NumberInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Card, CopyButton, Group, MultiSelect, NumberInput, SegmentedControl, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { IconAdjustments, IconAlertTriangle, IconCircleCheck, IconCircleX, IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { BitrixDestination, BitrixPipeline, BitrixSettings, BitrixUser, HookTestResult, LeadHook, ReadinessCheck } from '@shared/types'
@@ -33,8 +34,8 @@ function DestinationPicker({ value, onChange, deals, leads, loading, error }: { 
       {error && <Alert color="orange">{error}</Alert>}
       {list && (
         <Group grow align="flex-start">
-          {value.entity === 'deal' && <Select label="Funil (pipeline)" data={list.map((p) => ({ value: p.id, label: p.name }))} value={pipeline?.id ?? null} onChange={(v) => onChange({ ...value, categoryId: v ?? '0', stageId: '' })} allowDeselect={false} searchable />}
-          <Select label="Etapa de entrada" data={(pipeline?.stages ?? []).map((st) => ({ value: st.id, label: st.name }))} value={value.stageId || null} onChange={(v) => onChange({ ...value, stageId: v ?? '' })} placeholder="Primeira etapa do funil" clearable searchable />
+          {value.entity === 'deal' && <OptionPicker label="Funil (pipeline)" data={list.map((p) => ({ value: p.id, label: p.name }))} value={pipeline?.id ?? null} onChange={(v) => onChange({ ...value, categoryId: v ?? '0', stageId: '' })} allowDeselect={false} searchable />}
+          <OptionPicker label="Etapa de entrada" data={(pipeline?.stages ?? []).map((st) => ({ value: st.id, label: st.name }))} value={value.stageId || null} onChange={(v) => onChange({ ...value, stageId: v ?? '' })} placeholder="Primeira etapa do funil" clearable searchable />
         </Group>
       )}
       <TextInput label="Origem (SOURCE_ID)" description="Ex.: WEB, WHATSAPP, CALL…" value={value.sourceId} onChange={(e) => onChange({ ...value, sourceId: e.currentTarget.value })} w={220} />

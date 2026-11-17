@@ -167,6 +167,9 @@ for (const sql of [
   'ALTER TABLE conversations ADD COLUMN hostility INTEGER',
   'ALTER TABLE conversations ADD COLUMN understanding INTEGER',
   'ALTER TABLE conversations ADD COLUMN triage TEXT',
+  // triagem: boa recepção e temperatura (tom de voz = 10 - hostility, compreensão = understanding)
+  'ALTER TABLE conversations ADD COLUMN reception INTEGER',
+  'ALTER TABLE conversations ADD COLUMN temperature INTEGER',
   'ALTER TABLE conversations ADD COLUMN avg_reply_sec INTEGER',
   // agente responde por áudio (voz sintetizada) em vez de texto
   'ALTER TABLE agents ADD COLUMN tts INTEGER NOT NULL DEFAULT 0',

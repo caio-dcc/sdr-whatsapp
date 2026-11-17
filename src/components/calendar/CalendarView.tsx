@@ -1,7 +1,8 @@
 'use client'
 
 import { memo, useMemo, useState } from 'react'
-import { ActionIcon, Avatar, Badge, Button, Group, Loader, Select, Stack, Text, Title, Tooltip } from '@mantine/core'
+import { ActionIcon, Avatar, Badge, Button, Group, Loader, Stack, Text, Title, Tooltip } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { notifications } from '@mantine/notifications'
 import { IconCheck, IconChevronLeft, IconChevronRight, IconX } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -102,7 +103,7 @@ export function CalendarView() {
             {isFetching && <Loader size="xs" />}
           </Group>
           <Group gap="xs">
-            <Select size="xs" placeholder="Todos os atribuídos" data={people} value={who} onChange={setWho} clearable w={190} />
+            <OptionPicker size="xs" placeholder="Todos os atribuídos" data={people} value={who} onChange={setWho} clearable w={190} />
             <Button size="xs" variant="light" onClick={() => { setMonth(dayjs().startOf('month')); setSelected(today) }}>
               Hoje
             </Button>

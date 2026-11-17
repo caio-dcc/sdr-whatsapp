@@ -62,7 +62,7 @@ export const SECTIONS: DocSection[] = [
         title: 'Dashboard — `/`',
         body: [
           '**Conversas rodando:** lista por número, com busca por **palavra-chave, valor ou ID do card Bitrix**. O botão **“Ignorar números não vindos do Bitrix”** esconde as conversas corporativas importadas do WhatsApp.',
-          '**Conversa ativa:** o chat em tempo real. **Assumir conversa** pausa a IA; **Devolver ao agente** a retoma. Mostra a **Triagem da IA** e as barras de **hostilidade**, **entendimento do assunto** e **demora para responder**.',
+          '**Conversa ativa:** o chat em tempo real. **Assumir conversa** pausa a IA; **Devolver ao agente** a retoma. Mostra a **Triagem da IA** e as barras de **tom de voz**, **boa recepção**, **temperatura**, **demora para responder** e **compreensão**.',
           '**Linha do Tempo:** clique no cabeçalho da conversa para ver as etapas, o **resumo minucioso** e as **métricas** (inclui o **tempo até a 1ª mensagem**).',
           '**Conexões de WhatsApp:** conectar por QR Code, escolher o **agente do número**, ligar/desligar e importar o **histórico**.',
         ],
@@ -112,9 +112,11 @@ export const SECTIONS: DocSection[] = [
       {
         title: 'Triagem e “personalidade” do lead',
         body: [
-          '**Nível de hostilidade (0–10):** 0 = cordial, 10 = agressivo.',
-          '**Entendimento do assunto (0–10):** 0 = não entendeu, 10 = entendeu bem.',
+          '**Tom de voz (0–10):** 10 = cordial, 0 = agressivo (xingamento ou grosseria sempre derruba a nota).',
+          '**Boa recepção (0–10):** 0 = recebeu mal ou cortou, 10 = recebeu bem.',
+          '**Temperatura (0–10):** 0 = frio, 10 = quente (quer avançar).',
           '**Demora para responder:** tempo médio de resposta (sem custo de IA).',
+          '**Compreensão (0–10):** 0 = não entendeu a explicação do bot, 10 = entendeu bem.',
           '**Triagem:** **Agendou**, **Não quis**, **Interessado** ou **Indefinido**. Reunião registrada **sempre** vale “Agendou”. Sem chave de IA, o sistema usa **regras por palavras**.',
         ],
       },

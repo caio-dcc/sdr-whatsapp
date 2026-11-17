@@ -1,6 +1,8 @@
-import { DEFAULT_MESSAGES, fillMessage, type Instance } from '@shared/types'
+import { DEFAULT_MESSAGES, MANUAL_KINDS, fillMessage, type Conversation, type Instance, type Lead } from '@shared/types'
+import { fixPerson } from '../agent/guard'
+import { defaultOpening } from '../agent/opening'
 import { complete, friendlyError, hasLlm } from '../agent/llm'
-import { compilePrompt, manualOf } from '../agent/prompt'
+import { cardOf, compilePrompt, fillCard, manualOf } from '../agent/prompt'
 import { composeMessage } from '../agent/compose'
 import { runAgent, sanitizeReply, splitParts } from '../agent/runner'
 import { canSpeak, synthesize } from '../agent/tts'
@@ -29,54 +31,108 @@ export const reAskText = (inst: Instance, leadName: string | null) => fillMessag
 /** 2ª mensagem quando o cliente não responde (texto do agente) */
 export const nudgeText = (inst: Instance, leadName: string | null) => fillMessage(agentMessages(inst).nudge, vars(inst, leadName))
 export const NUDGE_TEXT = DEFAULT_MESSAGES.nudge
+/** registro de andamento (o envio real grava em eventos; o playground só mostra na tela) */
+export type OpeningLog = (type: string, text: string, level?: 'info' | 'warn') => void
+
 /**
  * Primeira mensagem de uma prospecção MANUAL: a instrução da equipe prevalece sobre o texto padrão e sobre o agente
  * (ex.: "fale no início que você comprou um novo tapete"). A IA escreve a abertura seguindo a instrução e ainda confirma
  * a identidade (Sim/Não). Sem IA ou com erro, cai no texto padrão do tom escolhido.
+ * `manualOpeningFor` não toca no banco (o playground usa direto); `manualOpening` lê conversa e lead do banco.
  */
-export async function manualOpening(inst: Instance, convId: string, fallback: string): Promise<string> {
-  const conv = getConversation(convId)
-  const lead = conv ? getLead(conv.leadId) : null
-  const manual = lead ? manualOf(lead) : null
-  if (!conv || !lead || !manual || !hasLlm()) return fallback
+export async function manualOpeningFor(inst: Instance, lead: Lead, conv: Conversation, fallback: string, log: OpeningLog = () => undefined): Promise<string> {
+  const manual = manualOf(lead)
+  if (!manual || !hasLlm()) return fallback
   const fn = firstName(lead.name)
-  const opening = manual.opening?.trim()
-  const team = manual.instruction.trim()
-  // as ordens, da mais forte para a mais fraca; o redator (compose.ts) e o revisor (judge.ts) garantem que sejam cumpridas
+  const me = inst.agent.name.trim() || 'Ana'
+  const card = cardOf(lead)
+  // {{Campo}} da orientação/instrução vira o valor do card (e, escrito pela equipe, autoriza a IA a citá-lo)
+  const opening = manual.opening?.trim() ? fillCard(manual.opening.trim(), card) : ''
+  const team = fillCard(manual.instruction.trim(), card)
+  // as ordens, da mais forte para a mais fraca; o redator (compose.ts) e o revisor (judge.ts) garantem que sejam cumpridas.
+  // Escritas em 1ª pessoa e com o exemplo da frase: sem sujeito ("se está falando com X") o modelo copiava "Você está falando com X?"
   const orders = [
     opening ? `ORIENTAÇÃO DE ABERTURA (obrigatória; se ela define como você se apresenta, quem você é ou algo que deve ser dito, faça exatamente isso): ${opening}` : '',
     team ? `Instrução da prospecção (${manual.kind}): ${team}` : '',
-    opening ? 'Apresente-se conforme a orientação de abertura' : `Cumprimente e apresente-se pelo seu nome${inst.agent.company.trim() || manual.company?.trim() ? ' e empresa' : ''}`,
-    manual.kind === 'sdr' ? 'Termine com UMA pergunta simples sobre ter interesse em conversar com um especialista (sem pedir Sim/Não)' : `Termine confirmando, de forma curta e natural, se está falando com ${fn ?? 'o(a) titular deste número'}`,
+    opening ? 'Apresente-se conforme a orientação de abertura' : `Cumprimente e apresente-se em 1ª pessoa, pelo seu nome${inst.agent.company.trim() || manual.company?.trim() ? ' e empresa' : ''} (ex.: "aqui é ${me}")`,
+    manual.kind === 'sdr' ? 'Termine com UMA pergunta simples sobre ter interesse em conversar com um especialista (sem pedir Sim/Não)' : `Termine perguntando, em 1ª pessoa, se você está falando com ${fn ?? 'o(a) titular deste número'}: "Estou falando com ${fn ?? 'o(a) titular'}?" (quem pergunta é você: NUNCA "Você está falando com ${fn ?? 'o(a) titular'}?")`,
+    // identidade ANTES de cobrar: quem pergunta "Estou falando com X?" ainda não sabe com quem fala, então não pode expor dívida/valor/protocolo
+    manual.kind === 'sdr' ? '' : 'Esta 1ª mensagem é SÓ apresentação + confirmação de identidade: NÃO cite valor, protocolo, processo, pendência, proposta nem o motivo do contato. O assunto só entra depois que o cliente confirmar que é ele(a)',
   ].filter(Boolean)
   try {
     const r = await composeMessage({ inst, lead, conversation: conv, orders })
     if (!r) return fallback
-    if (!r.verified) logEvent('agent_error', 'A IA não conseguiu cumprir toda a orientação da abertura nem na 2ª tentativa; segui com a melhor versão.', { conversationId: convId, level: 'warn' })
-    else if (r.attempts > 1) logEvent('agent_check', 'O revisor reprovou a 1ª abertura (não cumpria a orientação); a mensagem foi reescrita.', { conversationId: convId })
+    if (!r.verified) log('agent_error', `A IA não conseguiu cumprir toda a orientação da abertura nem na 2ª tentativa${r.reason ? ` (${r.reason})` : ''}; segui com a melhor versão.`, 'warn')
+    else if (r.attempts > 1) log('agent_check', 'O revisor reprovou a 1ª abertura (não cumpria a orientação); a mensagem foi reescrita.')
     return clip(r.text, 900)
   } catch (e) {
-    logEvent('agent_error', `Abertura personalizada falhou, usei o texto padrão: ${friendlyError(e)}`, { conversationId: convId, level: 'warn' })
+    log('agent_error', `Abertura personalizada falhou, usei o texto padrão: ${friendlyError(e)}`, 'warn')
     return fallback
   }
+}
+export async function manualOpening(inst: Instance, convId: string, fallback: string): Promise<string> {
+  const conv = getConversation(convId)
+  const lead = conv ? getLead(conv.leadId) : null
+  if (!conv || !lead) return fallback
+  return manualOpeningFor(inst, lead, conv, fallback, (type, text, level) => logEvent(type, text, { conversationId: convId, level }))
 }
 /**
  * Primeira mensagem de um lead que chegou só com NOME e TELEFONE (ex.: webhook de saída do Bitrix): a IA deduz a função
  * a partir das instruções e dos documentos do agente, se apresenta nela e NÃO inventa fatos (processo, audiência, valores).
  * Sem IA ou com erro, usa o texto de confirmação do agente.
  */
+export async function agentOpeningFor(inst: Instance, lead: Lead, conv: Conversation, fallback: string, log: OpeningLog = () => undefined): Promise<string> {
+  if (!hasLlm()) return fallback
+  const instruction = `Esta é a PRIMEIRA mensagem da conversa (o cliente ainda não respondeu). O Bitrix informou apenas o nome e o telefone do cliente: DEDUZA qual é a sua função e o motivo do contato a partir das suas instruções e dos documentos de treinamento, e apresente-se nessa função. NÃO invente fatos que não estejam nos dados (processo, audiência, valores, empresa). Escreva SOMENTE o texto, em até 3 frases curtas, sem aspas, no tom de voz definido. Cumprimente conforme o horário, apresente-se e termine pedindo a confirmação de identidade, adaptando este modelo configurado no agente (mantenha o pedido de resposta nele): «${fallback}». Não use ferramentas.`
+  try {
+    const voice = { agent: inst.agent.name.trim() || 'Ana', lead: firstName(lead.name), company: inst.agent.company }
+    const out = fixPerson(sanitizeReply(await complete(compilePrompt(inst, { lead, conversation: conv, instruction }), 'Escreva a primeira mensagem.', { maxTokens: 300, timeoutMs: 15_000, temperature: 0.8 })), voice)
+    return out.length >= 10 ? clip(out, 900) : fallback
+  } catch (e) {
+    log('agent_error', `Abertura pela IA falhou, usei o texto do agente: ${friendlyError(e)}`, 'warn')
+    return fallback
+  }
+}
 export async function agentOpening(inst: Instance, convId: string, fallback: string): Promise<string> {
   const conv = getConversation(convId)
   const lead = conv ? getLead(conv.leadId) : null
-  if (!conv || !lead || !hasLlm()) return fallback
-  const instruction = `Esta é a PRIMEIRA mensagem da conversa (o cliente ainda não respondeu). O Bitrix informou apenas o nome e o telefone do cliente: DEDUZA qual é a sua função e o motivo do contato a partir das suas instruções e dos documentos de treinamento, e apresente-se nessa função. NÃO invente fatos que não estejam nos dados (processo, audiência, valores, empresa). Escreva SOMENTE o texto, em até 3 frases curtas, sem aspas, no tom de voz definido. Cumprimente conforme o horário, apresente-se e termine pedindo a confirmação de identidade, adaptando este modelo configurado no agente (mantenha o pedido de resposta nele): «${fallback}». Não use ferramentas.`
-  try {
-    const out = sanitizeReply(await complete(compilePrompt(inst, { lead, conversation: conv, instruction }), 'Escreva a primeira mensagem.', { maxTokens: 300, timeoutMs: 15_000, temperature: 0.8 }))
-    return out.length >= 10 ? clip(out, 900) : fallback
-  } catch (e) {
-    logEvent('agent_error', `Abertura pela IA falhou, usei o texto do agente: ${friendlyError(e)}`, { conversationId: convId, level: 'warn' })
-    return fallback
-  }
+  if (!conv || !lead) return fallback
+  return agentOpeningFor(inst, lead, conv, fallback, (type, text, level) => logEvent(type, text, { conversationId: convId, level }))
+}
+
+/** como a 1ª mensagem foi escolhida (mostrado no playground) */
+export type OpeningVia = 'confirmacao' | 'padrao' | 'ia-prospeccao' | 'ia-agente' | 'texto-agente'
+export interface Opening {
+  parts: string[]
+  via: OpeningVia
+  /** engaged: já conversa direto · confirming: espera o Sim/Não da identidade */
+  stage: 'confirming' | 'engaged'
+}
+
+/**
+ * Decide e monta a 1ª mensagem (o envio real e o playground usam esta mesma função), por prioridade:
+ *  1. a equipe pediu confirmação de identidade → texto de confirmação do agente (Sim/Não);
+ *  2. orientação de abertura OU instrução personalizada na prospecção manual → a IA escreve a mensagem (nunca é enviada literalmente);
+ *  3. abertura PADRÃO (2 balões) quando há dados do processo (formulário, card ou webhook) e o agente não personalizou o texto;
+ *  4. só nome e telefone (ex.: webhook de saída do Bitrix) → a IA deduz a função pelo agente; senão o texto do agente.
+ */
+export async function buildOpening(used: Instance, lead: Lead, conv: Conversation, log: OpeningLog = () => undefined): Promise<Opening> {
+  const manual = manualOf(lead)
+  const base = confirmText(used, lead.name)
+  const own = manual?.opening?.trim()
+  const customInstruction = !!manual && manual.instruction.trim() !== (MANUAL_KINDS.find((k) => k.value === manual.kind)?.instruction ?? '')
+  const agentTouched = agentMessages(used).confirm.trim() !== DEFAULT_MESSAGES.confirm
+  const std = !own && !customInstruction && !agentTouched ? defaultOpening(used, lead) : null
+  const sdr = manual?.kind === 'sdr' // SDR: sem confirmação de identidade obrigatória
+  if (manual?.confirm) return { parts: [base], via: 'confirmacao', stage: 'confirming' }
+  // a pergunta da abertura padrão é "já tem conhecimento?" (não Sim/Não): o agente responde livremente desde a 1ª resposta
+  if (std) return { parts: std, via: 'padrao', stage: 'engaged' }
+  if (!own && hasLlm() && (manual || !agentTouched)) log('first_contact', `Escrevendo a abertura com a IA para ${lead.name ?? lead.phone}… (até 25 s)`)
+  // "Como abrir a conversa" (own) é uma ORIENTAÇÃO para a IA, nunca o texto enviado: a IA escreve a mensagem
+  const stage = sdr ? 'engaged' : 'confirming'
+  if (manual) return { parts: [await manualOpeningFor(used, lead, conv, base, log)], via: 'ia-prospeccao', stage }
+  if (agentTouched) return { parts: [base], via: 'texto-agente', stage }
+  return { parts: [await agentOpeningFor(used, lead, conv, base, log)], via: 'ia-agente', stage }
 }
 
 /* ------------------------------ horário ------------------------------ */

@@ -185,10 +185,14 @@ export const TRIAGE_LABEL: Record<Triage, string> = {
 }
 
 export interface ConversationTraits {
-  /** 0 (cordial) a 10 (hostil) */
+  /** 0 (cordial) a 10 (hostil) — o "tom de voz" exibido é 10 - hostility */
   hostility: number
-  /** 0 (não entendeu nada) a 10 (entendeu bem o assunto) */
+  /** compreensão da explicação do bot: 0 (não entendeu nada) a 10 (entendeu bem) */
   understanding: number
+  /** boa recepção: 0 (recebeu mal/ignorou/cortou) a 10 (recebeu bem, abriu espaço) */
+  reception: number
+  /** temperatura: 0 (frio, sem interesse) a 10 (quente, pronto para avançar) */
+  temperature: number
   /** tempo médio que o lead leva para responder, em segundos (null = ainda não respondeu) */
   avgReplySeconds: number | null
   triage: Triage
@@ -584,6 +588,104 @@ export interface InsightsData {
     byTopic: { topic: ObjectionTopic; label: string; total: number; continued: number; won: number; lost: number }[]
     examples: InsightExample[]
   }
+}
+
+/* ------------------------------ agentes: dossiê e playground ------------------------------ */
+
+export interface AgentStats {
+  /** conversas conduzidas pelos números deste agente (sem as importadas do histórico) */
+  conversations: number
+  active: number
+  success: number
+  failed: number
+  /** sucesso ÷ (sucesso + falha) */
+  successRate: number
+  /** conversas em que o cliente respondeu ÷ conversas */
+  replyRate: number
+  meetings: number
+  messagesOut: number
+  handoffs: number
+  /** médias da triagem da IA (0–10); null = ainda sem triagem */
+  avgHostility: number | null
+  avgUnderstanding: number | null
+  avgReplySeconds: number | null
+  outcomes: { kind: OutcomeKind; label: string; count: number }[]
+  triage: { triage: Triage; label: string; count: number }[]
+  recent: { id: string; leadName: string | null; outcome: Outcome | null; outcomeKind: OutcomeKind | null; mode: ConvMode; lastMessageAt: number; preview: string }[]
+}
+
+/** o comportamento do agente, lido das MESMAS constantes que montam o prompt (o que a tela mostra é o que a IA recebe) */
+export interface AgentBehavior {
+  rules: { id: string; title: string; items: string[] }[]
+  tones: { value: ManualTone; label: string; style: string }[]
+  kinds: { value: ManualKind; label: string; role: string; instruction: string; goal: string }[]
+  tools: { name: string; description: string }[]
+  /** como a 1ª mensagem é escolhida */
+  opening: { title: string; detail: string }[]
+  /** cadência da conversa (tempos vêm de Configurações → Operação) */
+  conversation: { title: string; detail: string }[]
+  /** barreiras que conferem a mensagem antes de ela sair */
+  guards: { title: string; detail: string }[]
+}
+
+export interface AgentDossier {
+  agent: Agent
+  numbers: Pick<Instance, 'id' | 'label' | 'phone' | 'status' | 'enabled' | 'sentToday' | 'activeConversations'>[]
+  hooks: AgentHookLink[]
+  docs: (AgentDocMeta & { preview: string })[]
+  llm: { provider: Provider; model: string; hasKey: boolean; fallbacks: { provider: Provider; model: string }[] }
+  cadence: Pick<OperationSettings, 'nudgeAfterMinutes' | 'giveUpAfterMinutes' | 'debounceSeconds' | 'replyDelayMin' | 'replyDelayMax' | 'dailyLimitPerNumber' | 'businessHours'>
+  stats: AgentStats
+  behavior: AgentBehavior
+}
+
+/** cenário do playground: o cliente fictício e a prospecção (os mesmos campos da Prospecção manual) */
+export interface PlaygroundScenario {
+  name: string
+  kind: ManualKind
+  tone: ManualTone
+  company: string
+  instruction: string
+  opening: string
+  /** abrir pedindo "Sim/Não" para confirmar a identidade (não vale para SDR) */
+  confirm: boolean
+  vars: { empresa: string; audiencia: string; responsavel: string }
+  /** informações do card do Bitrix (campo → valor) */
+  card: Record<string, string>
+  /** troca só neste teste (vazio = os do agente) */
+  agentName?: string
+  agentCompany?: string
+  agentExtra?: string
+}
+export interface PlaygroundTurn {
+  who: 'lead' | 'agent'
+  text: string
+}
+/** o que as ferramentas mudaram nos dados do cliente fictício (volta a cada resposta e é reenviado no pedido seguinte) */
+export interface PlaygroundState {
+  stage: ConvStage
+  closingSince: number | null
+  name: string | null
+  cpf: string | null
+  data: Record<string, unknown>
+}
+export interface PlaygroundResult {
+  /** balões do agente (a resposta real é dividida em até 3) */
+  messages: string[]
+  /** só na abertura: como a 1ª mensagem foi escolhida */
+  via?: 'confirmacao' | 'padrao' | 'ia-prospeccao' | 'ia-agente' | 'texto-agente'
+  toolCalls: { name: string; args: unknown; result: string }[]
+  /** desfecho que a conversa teria (reunião marcada, recusa, pagamento…) */
+  outcome: { outcome: Outcome; kind: OutcomeKind; note: string } | null
+  /** a IA pediu um atendente humano */
+  handoff: string | null
+  /** avisos do sistema durante a resposta (revisor reprovou, conferência reescreveu…) */
+  notes: string[]
+  usage: { input: number; output: number }
+  ms: number
+  state: PlaygroundState
+  /** sem chave de IA: só os textos fixos funcionam */
+  llm: boolean
 }
 
 /* ------------------------------ tempo real ------------------------------ */

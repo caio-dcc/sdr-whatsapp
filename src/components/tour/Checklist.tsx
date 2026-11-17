@@ -23,6 +23,7 @@ export function SetupChecklist() {
   const online = instances.filter((i) => i.status === 'open' && i.agent.enabled && (anyNumber || chosen.has(i.id)))
 
   const items: { state: State; text: string; hint: string }[] = [
+    { state: agents.length ? 'ok' : 'todo', text: 'Agente SDR criado (identidade, mensagens e documentos)', hint: 'Agentes → Editar' },
     { state: all ? (REST_OK.test(all.bitrix.webhookUrl) ? 'ok' : 'todo') : 'manual', text: 'Conexão com o Bitrix24 salva', hint: 'Configurações → Bitrix24 → Conexão' },
     { state: all ? (armed.length ? 'ok' : 'todo') : 'manual', text: 'Webhook ativo com funil e etapa de disparo', hint: 'Configurações → Bitrix24 → Webhooks' },
     { state: 'manual', text: 'URL do webhook colada no Bitrix (eventos de lead e negócio)', hint: 'Só você sabe: confirme no Bitrix' },

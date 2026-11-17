@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import { Button, Text } from '@mantine/core'
 import { IconArrowLeft } from '@tabler/icons-react'
 import { GuidedTour } from '../tour/GuidedTour'
+import { DashboardNav } from './DashboardNav'
 import { NAV_ITEMS, RightNav } from './RightNav'
 
 const EXTRA_TITLES: Record<string, string> = { '/permissoes': 'Permissões' }
@@ -31,6 +32,7 @@ function TopBar() {
 
 /** Moldura: sidebar vertical à esquerda (largura fixa de 118px = 88px + 30px) e conteúdo à direita. */
 export function AppFrame({ children }: { children: ReactNode }) {
+  const onDashboard = usePathname() === '/'
   return (
     <div className="flex h-dvh w-full overflow-hidden">
       <aside className="h-full w-[118px] flex-none overflow-hidden border-r border-[var(--mantine-color-dark-5)] bg-[var(--mantine-color-dark-8)]">
@@ -40,6 +42,16 @@ export function AppFrame({ children }: { children: ReactNode }) {
         <TopBar />
         <div className="relative min-h-0 flex-1 overflow-hidden">{children}</div>
       </main>
+      {/* sidebar da direita: só no dashboard; desliza para dentro/fora ao trocar de rota */}
+      <aside
+        aria-hidden={!onDashboard}
+        inert={!onDashboard}
+        className={`h-full flex-none overflow-hidden bg-[var(--mantine-color-dark-8)] transition-[width,border-color] duration-300 ease-out ${onDashboard ? 'w-[118px] border-l border-[var(--mantine-color-dark-5)]' : 'w-0 border-l border-transparent'}`}
+      >
+        <div className={`h-full w-[118px] transition-transform duration-300 ease-out ${onDashboard ? 'translate-x-0' : 'translate-x-full'}`}>
+          <DashboardNav />
+        </div>
+      </aside>
       <GuidedTour />
     </div>
   )

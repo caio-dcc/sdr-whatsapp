@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, Card, Checkbox, Divider, Drawer, Group, Modal, MultiSelect, ScrollArea, Select, Stack, Switch, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Card, Checkbox, Divider, Drawer, Group, Input, Modal, MultiSelect, ScrollArea, SegmentedControl, Stack, Switch, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { Dropzone } from '@mantine/dropzone'
 import { notifications } from '@mantine/notifications'
 import { IconInfoCircle, IconRestore, IconArrowRight, IconClipboardText, IconEye, IconFileText, IconPlus, IconTrash, IconUpload } from '@tabler/icons-react'
@@ -235,7 +236,7 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
     <Drawer opened={open} onClose={onClose} position="left" size="lg" title="Agentes" scrollAreaComponent={ScrollArea.Autosize}>
       <Stack gap="md">
         <Group align="flex-end" wrap="nowrap">
-          <Select flex={1} label="Agente" data={agents.map((a) => ({ value: a.id, label: `${a.label} (${a.instanceIds.length} número${a.instanceIds.length === 1 ? '' : 's'})` }))} value={current} onChange={setCurrent} allowDeselect={false} placeholder="Nenhum agente criado" />
+          <OptionPicker forceSelect flex={1} label="Agente" data={agents.map((a) => ({ value: a.id, label: `${a.label} (${a.instanceIds.length} número${a.instanceIds.length === 1 ? '' : 's'})` }))} value={current} onChange={setCurrent} allowDeselect={false} placeholder="Nenhum agente criado" />
           {admin && (
             <Button variant="light" leftSection={<IconPlus size={14} />} onClick={() => setCreating(true)}>
               Novo agente
@@ -249,12 +250,14 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
             <Text size="xs" c="dimmed">
               {served.length ? `Atende: ${served.map((i) => i.label).join(', ')}. Troque o agente de cada número no painel de conexões.` : 'Ainda não atende nenhum número: escolha este agente no card de uma conexão.'}
             </Text>
+            <div data-tour="agent-identity" className="flex flex-col gap-4">
             <Group grow align="flex-start" wrap="nowrap">
               <TextInput label="Nome de gestão" description="Como aparece nas listas e no webhook (?agent=)." inputWrapperOrder={['label', 'input', 'description', 'error']} value={label} onChange={(e) => setLabel(e.currentTarget.value)} disabled={!canEdit} />
               <TextInput label="Nome de apresentação" description="Como o agente se apresenta ao cliente no WhatsApp." inputWrapperOrder={['label', 'input', 'description', 'error']} value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!canEdit} />
             </Group>
             <TextInput label="Empresa" value={company} onChange={(e) => setCompany(e.currentTarget.value)} disabled={!canEdit} />
             <Textarea label="Instruções extras" description="Regras específicas deste agente (tom, público, o que nunca dizer…). Use {{campo}} para citar informações do card." autosize minRows={3} maxRows={8} value={extra} onChange={(e) => setExtra(e.currentTarget.value)} disabled={!canEdit} />
+            </div>
             <Card withBorder padding="sm" radius="md" data-tour="agent-messages">
               <Stack gap="xs">
                 <div>
@@ -316,7 +319,9 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
                 </Stack>
                 <Switch checked={tts} onChange={(e) => setTts(e.currentTarget.checked)} disabled={!canEdit} aria-label="Responder por áudio" />
               </Group>
-              {tts && <Select mt="xs" label="Voz" data={TTS_VOICES.map((v) => ({ value: v.value, label: v.label }))} value={ttsVoice} onChange={(v) => setTtsVoice(v ?? 'nova')} allowDeselect={false} disabled={!canEdit} />}
+              {tts && <Input.Wrapper mt="xs" label="Voz">
+                  <SegmentedControl fullWidth size="xs" data={TTS_VOICES.map((v) => ({ value: v.value, label: v.label.split(' (')[0] }))} value={ttsVoice} onChange={setTtsVoice} disabled={!canEdit} />
+                </Input.Wrapper>}
             </Card>
             {canEdit && (
               <Group justify="space-between">
@@ -332,10 +337,12 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
                 )}
               </Group>
             )}
+            <div data-tour="agent-docs" className="flex flex-col gap-4">
             <Divider label="Documentos de treinamento (3 entradas)" labelPosition="left" />
             {DOC_SLOTS.map((s) => (
               <Slot key={s.slot} agentId={agent.id} slot={s} docs={docs} canEdit={canEdit} />
             ))}
+            </div>
             <Text size="xs" c="dimmed">
               O agente lê estes textos como exemplos de atuação. Documentos grandes são cortados (≈7 mil caracteres cada). O agente sempre fala português e nunca revela dados de outros clientes.
             </Text>

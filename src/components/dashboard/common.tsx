@@ -1,11 +1,14 @@
 'use client'
 
 import type { ReactNode } from 'react'
-import { Badge, Group, Progress, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Badge, Group, Progress, Text, Tooltip } from '@mantine/core'
+import { IconX } from '@tabler/icons-react'
 import { OUTCOME_KIND_LABEL, type Conversation, type InstanceStatus } from '@shared/types'
+import { useUi } from '@/lib/store'
 
-/** cartão de um quadrante: barra de título fixa + corpo rolável */
+/** cartão de um quadrante: barra de título fixa + corpo rolável (`tour` = id do quadrante; com ele dá para fechar) */
 export function PanelShell({ title, icon, right, children, count, tour }: { title: string; icon: ReactNode; right?: ReactNode; children: ReactNode; count?: number; tour?: string }) {
+  const hidePanel = useUi((s) => s.hidePanel)
   return (
     <section data-tour={tour} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-md border border-[var(--mantine-color-dark-4)] bg-[var(--mantine-color-dark-7)]">
       <header className="flex min-h-10 flex-none items-center justify-between gap-2 border-b border-[var(--mantine-color-dark-5)] px-3 py-[5px]">
@@ -20,7 +23,16 @@ export function PanelShell({ title, icon, right, children, count, tour }: { titl
             </Badge>
           )}
         </Group>
-        {right}
+        <Group gap={6} wrap="nowrap">
+          {right}
+          {tour && (
+            <Tooltip label="Fechar (reabre na barra da direita)" withArrow openDelay={400}>
+              <ActionIcon variant="subtle" color="gray" size="sm" aria-label={`Fechar ${title}`} onClick={() => hidePanel(tour)}>
+                <IconX size={14} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Group>
       </header>
       <div className="scroll-thin min-h-0 flex-1 overflow-auto">{children}</div>
     </section>

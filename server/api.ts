@@ -1,12 +1,14 @@
 import express, { Router } from 'express'
 import { z } from 'zod'
-import type { AllSettings, ConversationDetail, DashboardData, DocSlot, HookPlaybook, HookTestResult, LeadHook, LlmSettingsView, Provider } from '@shared/types'
+import type { AllSettings, ConversationDetail, DashboardData, DocSlot, HookPlaybook, HookTestResult, LeadHook, LlmSettingsView, ManualKind, ManualTone, Provider } from '@shared/types'
 import { MANUAL_KINDS, MANUAL_TONES, PROVIDERS, TTS_VOICES } from '@shared/types'
 import { COOKIE, loginAllowed, loginFailed, meOf, requireAuth, requirePerm, resolveKey } from './auth'
 import * as bx from './bitrix'
 import { importCard, isBitrixEvent, leadFromBitrixEvent } from './bitrixIntake'
 import { ALLOWED_ORIGINS, PUBLIC_URL } from './config'
+import { buildDossier } from './agent/dossier'
 import { listModels } from './agent/llm'
+import { emptyState, playgroundOpening, playgroundPrompt, playgroundReply } from './agent/sandbox'
 import { respond, sendHuman, sendHumanVoice, setMode } from './flows/converse'
 import { enqueueLead, pickInstance, pickupPending } from './flows/outbound'
 import { finishConversation, summarize } from './flows/outcome'
@@ -344,6 +346,68 @@ api.patch('/agents/:id', (req, res) => {
   const out = repo.patchAgent(String(req.params.id), b)
   if (!out) throw notFound('Agente não encontrado.')
   res.json(out)
+})
+/* dossiê do agente (identidade, números, webhooks, documentos, desempenho e comportamento) */
+api.get('/agents/:id/dossier', (req, res) => {
+  const d = buildDossier(String(req.params.id))
+  if (!d) throw notFound('Agente não encontrado.')
+  res.json(d)
+})
+
+/*
+ * playground: conversa de teste com o agente, SEM WhatsApp e sem gravar nada (cliente fictício; consulta paga, Bitrix e pagamento são simulados).
+ * Gasta tokens da IA, então exige a permissão de assumir conversas. O estado das ferramentas volta ao navegador e é reenviado a cada pedido.
+ */
+const playgroundBody = z.object({
+  scenario: z.object({
+    name: z.string().max(80).default(''),
+    kind: z.enum(MANUAL_KINDS.map((k) => k.value) as [string, ...string[]]),
+    tone: z.enum(MANUAL_TONES.map((t) => t.value) as [string, ...string[]]),
+    company: z.string().max(120).default(''),
+    instruction: z.string().max(3000).default(''),
+    opening: z.string().max(800).default(''),
+    confirm: z.boolean().default(false),
+    vars: z.object({ empresa: z.string().max(120).default(''), audiencia: z.string().max(40).default(''), responsavel: z.string().max(80).default('') }).default({ empresa: '', audiencia: '', responsavel: '' }),
+    card: z.record(z.string().max(120), z.string().max(1500)).default({}),
+    agentName: z.string().max(60).optional(),
+    agentCompany: z.string().max(120).optional(),
+    agentExtra: z.string().max(6000).optional(),
+  }),
+  history: z.array(z.object({ who: z.enum(['lead', 'agent']), text: z.string().max(4000) })).max(80).default([]),
+  state: z
+    .object({ stage: z.enum(['confirming', 'engaged', 'closing']), closingSince: z.number().nullable(), name: z.string().max(120).nullable(), cpf: z.string().max(20).nullable(), data: z.record(z.string().max(60), z.unknown()) })
+    .default(emptyState()),
+  /** orientação da equipe ("Orientar a IA"): o agente escreve ao cliente com as próprias palavras */
+  instruction: z.string().max(1500).optional(),
+})
+const playground = (req: express.Request) => {
+  const agent = repo.getAgent(String(req.params.id))
+  if (!agent) throw notFound('Agente não encontrado.')
+  const b = playgroundBody.parse(req.body)
+  // como na Prospecção manual: instrução vazia = a padrão da finalidade
+  const instruction = b.scenario.instruction.trim() || MANUAL_KINDS.find((k) => k.value === b.scenario.kind)!.instruction
+  return { agent, ...b, scenario: { ...b.scenario, kind: b.scenario.kind as ManualKind, tone: b.scenario.tone as ManualTone, instruction } }
+}
+/** erros do playground (sem chave de IA, modelo fora do ar…) chegam à tela com a mensagem, não como "erro interno" */
+const shown = async <T>(fn: () => Promise<T>): Promise<T> => {
+  try {
+    return await fn()
+  } catch (e) {
+    throw new HttpError(422, errMsg(e))
+  }
+}
+api.post('/agents/:id/playground/opening', takeover, async (req, res) => {
+  const p = playground(req)
+  res.json(await shown(() => playgroundOpening(p.agent, p.scenario)))
+})
+api.post('/agents/:id/playground/reply', takeover, async (req, res) => {
+  const p = playground(req)
+  if (!p.history.length && !p.instruction?.trim()) throw bad('Escreva a fala do cliente (ou uma orientação) para o agente responder.')
+  res.json(await shown(() => playgroundReply(p.agent, p.scenario, p.history, p.state, p.instruction)))
+})
+api.post('/agents/:id/playground/prompt', takeover, async (req, res) => {
+  const p = playground(req)
+  res.json(await shown(() => playgroundPrompt(p.agent, p.scenario, p.history, p.state)))
 })
 /** números de teste liberados da trava de "conversa ativa" (já normalizados, com 55) */
 const TEST_PHONES = new Set(['5521974026883', '5521959030061'])

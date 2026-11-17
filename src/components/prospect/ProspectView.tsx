@@ -5,7 +5,8 @@ import { motion } from 'framer-motion'
 import { Group as PanelGroup, Panel, useDefaultLayout } from 'react-resizable-panels'
 import { Handle, panelStorage } from '@/lib/panelStorage'
 import { Rich } from '../Rich'
-import { ActionIcon, Alert, Badge, Button, Card, Divider, Group, Modal, ScrollArea, Select, SegmentedControl, Stack, Switch, Text, TextInput, Textarea, Title, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Card, Divider, Group, Input, Modal, ScrollArea, SegmentedControl, Stack, Switch, Text, TextInput, Textarea, Title, Tooltip } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { notifications } from '@mantine/notifications'
 import { IconDownload, IconScale, IconInfoCircle, IconPlus, IconReceipt2, IconRefresh, IconSend, IconShoppingCart, IconSparkles, IconTargetArrow, IconX, type IconProps } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
@@ -132,22 +133,35 @@ function LivePanel({ conversationId, tone, started, progress = [] }: { conversat
         </div>
 
         <Divider />
-        <div className="min-w-0 flex-none px-3 py-2.5">
-  <Group gap={6} wrap="wrap">
-                <Text size="xs" c="dimmed" className="inline-flex items-center gap-1">
-                  Argumentos para a IA usar <Hint text="Cada botão manda uma orientação pronta ao agente, que a usa com as próprias palavras, no tom escolhido. Nada é enviado ao cliente literalmente." />
-                </Text>
-                {args.map((a) => (
-                  <Tooltip key={a.id} label={a.hint} multiline w={240} openDelay={150}>
-                    <Button size="compact-xs" variant="light" color="gray" onClick={() => guide({ argument: a.id })} disabled={!conversationId || sending}>
-                      {a.label}
-                    </Button>
-                  </Tooltip>
-                ))}
-              </Group>
+        <div className="min-w-0 flex-none px-3 pt-3.5 pb-5">
+          <Group gap="xs" style={{ rowGap: 18 }} wrap="wrap">
+            <Text size="xs" c="dimmed" className="inline-flex items-center gap-1">
+              Argumentos para a IA usar <Hint text="Cada botão manda uma orientação pronta ao agente, que a usa com as próprias palavras, no tom escolhido. Nada é enviado ao cliente literalmente." />
+            </Text>
+            {args.map((a) => (
+              <Tooltip key={a.id} label={a.hint} multiline w={240} openDelay={150}>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  color="gray"
+                  onClick={() => guide({ argument: a.id })}
+                  disabled={!conversationId || sending}
+                  style={{
+                    paddingLeft: 17,
+                    paddingRight: 17,
+                    paddingTop: 6,
+                    paddingBottom: 6,
+                    height: 'auto',
+                  }}
+                >
+                  {a.label}
+                </Button>
+              </Tooltip>
+            ))}
+          </Group>
         </div>
 
-        <Group gap={8} align="flex-end" wrap="nowrap" px="sm" pb="sm" pt={0}>
+        <Group gap={8} align="flex-end" wrap="nowrap" px="sm" pb="md" pt={8}>
           <Textarea
             flex={1}
             miw={0}
@@ -253,7 +267,7 @@ const KIND_CAPTION: Record<ManualKind, string> = { sdr: 'SDR', cobranca: 'Cobran
 function KindPicker({ value, onChange, disabled }: { value: ManualKind; onChange: (k: ManualKind) => void; disabled?: boolean }) {
   const wrap = useRef<HTMLDivElement>(null)
   return (
-    <div ref={wrap} role="radiogroup" aria-label="Finalidade" className="relative grid grid-cols-4 gap-1 rounded-md border border-[var(--mantine-color-dark-5)] bg-[var(--mantine-color-dark-8)] p-1">
+    <div ref={wrap} role="radiogroup" aria-label="Finalidade" className="relative grid grid-cols-4 gap-1 rounded-md border border-[var(--mantine-color-dark-5)] p-1">
       <NavPill wrap={wrap} activeKey={value} />
       {MANUAL_KINDS.map((k) => {
         const Icon = KIND_ICON[k.value]
@@ -383,7 +397,7 @@ export function ProspectView() {
   return (
     <div className="flex h-full overflow-hidden p-6">
       <Wrap compact={compact} layout={mainLayout} live={<LivePanel conversationId={conversationId} tone={tone} started={live} progress={track?.progress} />}>
-        <Card withBorder padding={compact ? 'md' : 'xl'} radius="md" className={compact ? 'scroll-thin h-full overflow-auto' : ''}>
+        <Card data-tour="prospect-form" withBorder padding={compact ? 'md' : 'xl'} radius="md" className={compact ? 'scroll-thin h-full overflow-auto' : ''}>
           <Stack gap="sm">
             <Group justify="space-between" wrap="nowrap">
               <div>
@@ -441,7 +455,7 @@ export function ProspectView() {
               <TextInput label={L('Nome do cliente', 'Como a IA vai tratar o cliente. Opcional.')} placeholder="Opcional" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={lock} />
             </div>
             <div className={`grid items-start gap-4 ${cols}`}>
-              <Select label={L('Agente', 'Quem conduz a conversa: identidade, documentos de treinamento e número de envio vêm do agente.')} placeholder="Escolha o agente" data={agents.map((a) => { const n = agentNumbers(a.id); return { value: a.id, label: `${a.label} · ${n.total ? `${n.online}/${n.total} conectado${n.total === 1 ? '' : 's'}` : 'sem número'}`, disabled: n.total === 0 } })} value={agentId} onChange={setAgentId} required allowDeselect={false} disabled={lock} error={agentInfo && agentInfo.total > 0 && agentInfo.online === 0 ? 'Nenhum número deste agente está conectado agora: o contato espera na fila até um conectar.' : undefined} nothingFoundMessage="Nenhum agente criado" />
+              <OptionPicker forceSelect label={L('Agente', 'Quem conduz a conversa: identidade, documentos de treinamento e número de envio vêm do agente.')} placeholder="Escolha o agente" data={agents.map((a) => { const n = agentNumbers(a.id); return { value: a.id, label: `${a.label} · ${n.total ? `${n.online}/${n.total} conectado${n.total === 1 ? '' : 's'}` : 'sem número'}`, disabled: n.total === 0 } })} value={agentId} onChange={setAgentId} required allowDeselect={false} disabled={lock} error={agentInfo && agentInfo.total > 0 && agentInfo.online === 0 ? 'Nenhum número deste agente está conectado agora: o contato espera na fila até um conectar.' : undefined} nothingFoundMessage="Nenhum agente criado" />
               <TextInput label={L('Empresa', 'Empresa citada nesta conversa. Vem do agente, mas você pode trocar só para este contato.')} placeholder="Vem do agente (editável)" value={company} onChange={(e) => setCompany(e.currentTarget.value)} disabled={lock} />
             </div>
             <div className={`grid items-start gap-4 ${cols}`}>
@@ -453,13 +467,13 @@ export function ProspectView() {
               </Text>
               <KindPicker value={kind} onChange={pickKind} disabled={lock} />
             </div>
-            <Select label={L('Tom', 'Jeito de falar da IA. Vale para a conversa e para as orientações que você der durante ela.')} data={MANUAL_TONES.map((t) => ({ value: t.value, label: t.label }))} value={tone} onChange={(v) => v && setTone(v as ManualTone)} allowDeselect={false} />
+            <OptionPicker forceSelect label={L('Tom', 'Jeito de falar da IA. Vale para a conversa e para as orientações que você der durante ela.')} data={MANUAL_TONES.map((t) => ({ value: t.value, label: t.label }))} value={tone} onChange={(v) => v && setTone(v as ManualTone)} />
             <Textarea label={L('Instrução', 'O que a IA deve fazer neste contato. Use {{campo}} para citar informações do card importado.')} description="Pré-definida pela finalidade; edite à vontade. Use {{campo}} para citar dados do card." autosize minRows={compact ? 3 : 4} maxRows={10} value={instruction} onChange={(e) => setInstruction(e.currentTarget.value)} disabled={lock} />
             <Switch
               checked={confirmId}
               onChange={(e) => setConfirmId(e.currentTarget.checked)}
-              disabled={lock || kind === 'sdr'}
-              label={L('Confirmar identidade antes (Sim/Não)', kind === 'sdr' ? 'Não se aplica ao SDR: ele abre direto e só marca a reunião.' : 'A 1ª mensagem pergunta “Estou falando com [nome]? Responda Sim ou Não” (texto do agente, em Agentes → Mensagens). Só depois do “Sim” o agente entra no assunto. Desligado: a IA já abre direto no assunto.')}
+              disabled={lock}
+              label={L('Confirmar identidade antes (Sim/Não)', 'A 1ª mensagem pergunta “Estou falando com [nome]? Responda Sim ou Não” (texto do agente, em Agentes → Mensagens). Só depois do “Sim” o agente entra no assunto. Desligado: a IA já abre direto no assunto.')}
             />
             <Textarea
               label={L('Como abrir a conversa (opcional)', 'Orientação para a IA sobre a 1ª mensagem (ex.: “apresente-se como especialista do caso e cite o prazo”). Isto NÃO é o texto enviado: a IA escreve a mensagem com as próprias palavras, no tom escolhido. O pedido de confirmação vem do texto configurado no agente.')}

@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, MultiSelect, NumberInput, PasswordInput, Select, SegmentedControl, Stack, Switch, Table, Text, TextInput, Textarea, Title } from '@mantine/core'
+import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, Input, MultiSelect, NumberInput, PasswordInput, SegmentedControl, Stack, Switch, Table, Text, TextInput, Textarea, Title } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { notifications } from '@mantine/notifications'
 import { IconCash, IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -142,8 +143,10 @@ function LlmTab() {
     <Stack>
       <Section title="Modelo do agente SDR" desc="Todos os agentes (um por instância) usam este provedor/modelo via LangChain. Use um modelo com bom suporte a ferramentas.">
         <Group grow align="flex-end">
-          <Select label="Provedor" data={PROVIDERS.map((p) => ({ value: p.id, label: p.label }))} value={provider} onChange={(v) => setProvider((v as Provider) ?? 'openai')} allowDeselect={false} />
-          <Select label="Modelo" data={options} value={models[provider]} onChange={(v) => setModels((m) => ({ ...m, [provider]: v ?? '' }))} searchable allowDeselect={false} />
+          <Input.Wrapper label="Provedor">
+            <SegmentedControl fullWidth data={PROVIDERS.map((p) => ({ value: p.id, label: p.label }))} value={provider} onChange={(v) => setProvider(v as Provider)} />
+          </Input.Wrapper>
+          <OptionPicker label="Modelo" data={options} value={models[provider]} onChange={(v) => setModels((m) => ({ ...m, [provider]: v ?? '' }))} searchable allowDeselect={false} />
           <Button variant="light" loading={busy} onClick={loadModels} disabled={!all.llm.hasKey[provider]}>
             Listar modelos da conta
           </Button>

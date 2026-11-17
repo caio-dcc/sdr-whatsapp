@@ -1,7 +1,8 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Alert, Badge, Card, Group, Loader, Progress, Select, SimpleGrid, Stack, Table, Text, Title } from '@mantine/core'
+import { Alert, Badge, Card, Group, Input, Loader, Progress, SegmentedControl, SimpleGrid, Stack, Table, Text, Title } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { BarChart } from '@mantine/charts'
 import { DatePickerInput, type DatesRangeValue } from '@mantine/dates'
 import { IconCalendar } from '@tabler/icons-react'
@@ -42,6 +43,12 @@ export function ReportView() {
     const [a, b] = PRESETS[1].range()
     return [dayjs(a).format('YYYY-MM-DD'), dayjs(b).format('YYYY-MM-DD')]
   })
+  // atalho "aceso" quando o período escolhido coincide com um deles (senão nenhum fica marcado)
+  const activePreset =
+    PRESETS.find((p) => {
+      const [a, b] = p.range()
+      return range[0] === dayjs(a).format('YYYY-MM-DD') && range[1] === dayjs(b).format('YYYY-MM-DD')
+    })?.value ?? ''
   const [instanceId, setInstanceId] = useState<string | null>(null)
   const { data: instances = [] } = useDashboard((d) => d.instances)
   const from = range[0] ? dayjs(range[0]).startOf('day').valueOf() : 0
@@ -68,23 +75,21 @@ export function ReportView() {
             </Text>
           </div>
           <Group align="flex-end" gap="xs">
-            <Select
-              label="Atalho"
-              w={160}
-              placeholder="Escolher…"
-              data={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
-              onChange={(v) => {
-                const p = PRESETS.find((x) => x.value === v)
-                if (p) {
-                  const [a, b] = p.range()
-                  setRange([dayjs(a).format('YYYY-MM-DD'), dayjs(b).format('YYYY-MM-DD')])
-                }
-              }}
-              clearable={false}
-              value={null}
-            />
+            <Input.Wrapper label="Atalho">
+              <SegmentedControl
+                data={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+                value={activePreset}
+                onChange={(v) => {
+                  const p = PRESETS.find((x) => x.value === v)
+                  if (p) {
+                    const [a, b] = p.range()
+                    setRange([dayjs(a).format('YYYY-MM-DD'), dayjs(b).format('YYYY-MM-DD')])
+                  }
+                }}
+              />
+            </Input.Wrapper>
             <DatePickerInput type="range" label="Período" leftSection={<IconCalendar size={16} />} value={range} onChange={setRange} valueFormat="DD/MM/YYYY" maxDate={new Date()} w={250} locale="pt-br" />
-            <Select label="Número" w={200} placeholder="Todos" data={instances.map((i) => ({ value: i.id, label: i.label }))} value={instanceId} onChange={setInstanceId} clearable />
+            <OptionPicker label="Número" w={200} placeholder="Todos" data={instances.map((i) => ({ value: i.id, label: i.label }))} value={instanceId} onChange={setInstanceId} clearable />
           </Group>
         </Group>
 

@@ -1,7 +1,8 @@
 'use client'
 
 import { useMemo, useState, type ReactNode } from 'react'
-import { Alert, Badge, Button, Checkbox, Group, Modal, ScrollArea, Select, Stack, Stepper, Switch, Text, TextInput, Textarea, Timeline, UnstyledButton } from '@mantine/core'
+import { Alert, Badge, Button, Checkbox, Group, Input, Modal, ScrollArea, SegmentedControl, Stack, Stepper, Switch, Text, TextInput, Textarea, Timeline, UnstyledButton } from '@mantine/core'
+import { OptionPicker } from '@/components/OptionPicker'
 import { IconCalendarEvent, IconChartBar, IconCheck, IconMessages, IconRobot, IconSearch, IconTargetArrow, IconUserCheck } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { MANUAL_KINDS, MANUAL_TONES, type BitrixCardField, type BitrixPipeline, type CardField, type HookPlaybook, type LeadHook, type ManualKind, type ManualTone } from '@shared/types'
@@ -220,7 +221,7 @@ export function HookWizard({
               </Timeline.Item>
               <Timeline.Item bullet={<IconRobot size={14} />} title="Triagem da IA">
                 <Text size="xs" c="dimmed">
-                  A cada resposta a IA avalia se o lead agendou, quer fechar ou não quis, e mostra as barras de hostilidade, entendimento do assunto e demora para responder.
+                  A cada resposta a IA avalia se o lead agendou, quer fechar ou não quis, e mostra as barras de tom de voz, boa recepção, temperatura, demora para responder e compreensão.
                 </Text>
               </Timeline.Item>
               <Timeline.Item bullet={<IconUserCheck size={14} />} title="Entrega ao vendedor">
@@ -243,18 +244,18 @@ export function HookWizard({
                 Vale para todo lead que cair nesta etapa, como na Prospecção manual: define a meta da conversa e as ferramentas que a IA usa (marcar reunião com advogado, gerar link de pagamento, criar card, avisar a equipe).
               </Text>
               <Group grow align="flex-start">
-                <Select
-                  label="Finalidade"
-                  data={MANUAL_KINDS.map((k) => ({ value: k.value, label: k.label }))}
-                  value={goal}
-                  onChange={(v) => {
-                    if (!v) return
-                    setGoal(v as ManualKind)
-                    setInstruction(MANUAL_KINDS.find((k) => k.value === v)!.instruction)
-                  }}
-                  allowDeselect={false}
-                />
-                <Select label="Tom" data={MANUAL_TONES.map((t) => ({ value: t.value, label: t.label }))} value={tone} onChange={(v) => v && setTone(v as ManualTone)} allowDeselect={false} />
+                <Input.Wrapper label="Finalidade">
+                  <SegmentedControl
+                    fullWidth
+                    data={MANUAL_KINDS.map((k) => ({ value: k.value, label: k.label }))}
+                    value={goal}
+                    onChange={(v) => {
+                      setGoal(v as ManualKind)
+                      setInstruction(MANUAL_KINDS.find((k) => k.value === v)!.instruction)
+                    }}
+                  />
+                </Input.Wrapper>
+                <OptionPicker forceSelect label="Tom" data={MANUAL_TONES.map((t) => ({ value: t.value, label: t.label }))} value={tone} onChange={(v) => v && setTone(v as ManualTone)} />
               </Group>
               <Textarea label="Instrução" description="Ordem para a IA (ela nunca a repete ao cliente). Use {{campo}} para citar informações do card." autosize minRows={2} maxRows={6} value={instruction} onChange={(e) => setInstruction(e.currentTarget.value)} />
               <Textarea label="Como abrir a conversa (opcional)" description="Orientação para a 1ª mensagem; a IA escreve o texto, com palavras diferentes a cada lead." autosize minRows={1} maxRows={4} value={opening} onChange={(e) => setOpening(e.currentTarget.value)} />

@@ -3,7 +3,7 @@
 import { memo, useRef, type ComponentType } from 'react'
 import { usePathname } from 'next/navigation'
 import { Indicator, Text } from '@mantine/core'
-import { IconBook2, IconCalendarEvent, IconChartBar, IconLayoutDashboard, IconLogout, IconSend, IconServer, IconSettings, type IconProps } from '@tabler/icons-react'
+import { IconBook2, IconCalendarEvent, IconChartBar, IconLayoutDashboard, IconLogout, IconRobot, IconSend, IconServer, IconSettings, type IconProps } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { useDashboard, useMe } from '@/lib/queries'
@@ -22,6 +22,7 @@ interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: IconLayoutDashboard },
   { to: '/prospeccao', label: 'Prospecção', icon: IconSend, need: 'takeover' },
+  { to: '/agentes', label: 'Agentes', icon: IconRobot },
   { to: '/calendario', label: 'Calendário', icon: IconCalendarEvent },
   { to: '/relatorio', label: 'Relatório', icon: IconChartBar, need: 'reports' },
   { to: '/configuracoes', label: 'Configurações', icon: IconSettings, need: 'admin' },
