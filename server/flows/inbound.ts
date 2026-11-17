@@ -5,7 +5,7 @@ import * as wa from '../whatsapp/manager'
 import { fileOf } from '../whatsapp/media'
 import type { Incoming } from '../whatsapp/manager'
 import { manualOf } from '../agent/prompt'
-import { classifyReply } from './classify'
+import { classifyReply, contextOf } from './classify'
 import { agentMessages, confirmText, reAskText, respond, sendFixed } from './converse'
 import { finishConversation } from './outcome'
 import { isHostileText, scheduleAssess, touchReplyTime } from './triage'
@@ -16,8 +16,9 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
 const HUMAN_RE = /\b(atendente|humano|pessoa de verdade|falar com (uma )?pessoa|falar com algu[eé]m|gerente|supervisor)\b/i
 const OPTOUT_RE = /(parar|pare |descadastr|spam|bloque|n[aã]o (me )?(envie|mande|chame|ligue)|me tire|me remova|sair da lista)/i
 
+/** últimas mensagens da conversa (sem avisos do sistema), para a IA julgar a resposta do cliente no contexto */
 function lastAgentText(convId: string) {
-  return [...listMessages(convId, 12)].reverse().find((m) => m.direction === 'out' && m.author !== 'system')?.text ?? ''
+  return contextOf(listMessages(convId, 12).filter((m) => m.author !== 'system').map((m) => ({ who: m.direction === 'in' ? ('lead' as const) : ('agent' as const), text: m.text })))
 }
 
 export async function onIncoming(m: Incoming) {

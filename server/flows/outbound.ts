@@ -1,9 +1,9 @@
 import type { Instance } from '@shared/types'
 import { manualOf } from '../agent/prompt'
-import { createConversation, activeConversationForLead, addMessage, deleteConversation, getAgent, getInstance, getLead, hookInstanceIds, leadAgentId, listInstances, logEvent, operationSettings, pendingLeads, setLeadStatus, getConversation, patchConversation } from '../repo'
+import { createConversation, activeConversationForLead, addMessage, deleteConversation, getAgent, getInstance, getLead, hookInstanceIds, leadAgentId, listInstances, logEvent, operationSettings, pendingLeads, setLeadPaused, setLeadStatus, waitingLeadIds, getConversation, patchConversation } from '../repo'
 import { errMsg, rand, sleep } from '../util'
 import * as wa from '../whatsapp/manager'
-import { buildOpening, inBusinessHours, sendFixed, sendFixedParts } from './converse'
+import { buildOpening, confirmText, inBusinessHours, sendFixed, sendFixedParts } from './converse'
 
 /*
  * Prospecção ativa. Os leads entram numa fila única e são contatados um a um, com intervalo aleatório (reduz risco
@@ -58,7 +58,8 @@ async function work() {
       }
       if (queue.length) {
         const op = operationSettings()
-        await sleep(rand(op.firstContactGapMin, op.firstContactGapMax) * 1000)
+        // lista fictícia: intervalo curto (2–4 s) para o teste não demorar
+        await sleep(getLead(leadId)?.source === 'teste' ? rand(2, 4) * 1000 : rand(op.firstContactGapMin, op.firstContactGapMax) * 1000)
       }
     }
   } finally {
@@ -76,6 +77,7 @@ async function contactLead(leadId: string): Promise<Result> {
     logEvent('first_contact', `Nada enviado a ${lead.name ?? lead.phone}: já existe uma conversa ativa com este número (encerre-a ou exclua-a e inicie de novo).`, { level: 'warn' })
     return 'skipped'
   }
+  if (lead.source === 'teste') return contactTestLead(leadId)
   if (!inBusinessHours()) return 'retry'
   const agentId = leadAgentId(lead.id) // agente pedido explicitamente na requisição (?agent=), se houve
   const allowed = hookInstanceIds(lead.id) // números escolhidos no webhook/funil/etapa de origem (vazio = qualquer)
@@ -130,9 +132,38 @@ async function contactLead(leadId: string): Promise<Result> {
   return 'retry'
 }
 
+/** lead da lista fictícia: passa pela mesma fila e gera a conversa com a 1ª mensagem do agente, mas NADA vai ao WhatsApp */
+function contactTestLead(leadId: string): Result {
+  const lead = getLead(leadId)
+  const agent = getAgent(leadAgentId(leadId))
+  if (!lead || !agent) return 'skipped'
+  const inst = agent.instanceIds[0] ? getInstance(agent.instanceIds[0]) : undefined
+  const conv = createConversation({ leadId, instanceId: inst?.id ?? null, jid: `teste-${leadId}@s.whatsapp.net`, lid: null })
+  addMessage({ conversationId: conv.id, direction: 'out', author: 'system', kind: 'other', text: 'Disparo FICTÍCIO (lista de teste): nada foi enviado ao WhatsApp.' })
+  const fake = { agent: { name: agent.name, company: agent.company, messages: agent.messages } } as unknown as Instance
+  addMessage({ conversationId: conv.id, direction: 'out', author: 'agent', text: confirmText(fake, lead.name?.replace('[TESTE] ', '') ?? null) })
+  patchConversation(conv.id, { stage: 'engaged' })
+  setLeadStatus(leadId, 'contacted')
+  logEvent('first_contact', `Disparo fictício a ${lead.name} (lista de teste; nada enviado).`, { conversationId: conv.id })
+  return 'sent'
+}
+
 /** leads "novos" aguardando contato (ex.: nenhum número estava conectado quando chegaram) */
 export function pickupPending() {
   for (const id of pendingLeads()) enqueueLead(id)
+}
+
+/**
+ * Para os disparos: esvazia a fila em memória e marca como "parados" os leads que ainda não receberam a 1ª mensagem
+ * (continuam "novos", mas o agendador não os recoloca na fila). Quem já está sendo enviado agora termina o envio.
+ * Sem agente = todos. Devolve quantos contatos saíram da fila.
+ */
+export function stopQueue(agentId?: string): number {
+  const ids = new Set(waitingLeadIds(agentId))
+  for (let i = queue.length - 1; i >= 0; i--) if (ids.has(queue[i])) queue.splice(i, 1)
+  setLeadPaused([...ids], true)
+  for (const id of ids) if (getLead(id)?.status === 'queued') setLeadStatus(id, 'new')
+  return ids.size
 }
 
 export function resetQueued() {

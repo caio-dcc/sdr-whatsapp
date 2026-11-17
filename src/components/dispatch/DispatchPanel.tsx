@@ -1,13 +1,14 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Alert, Badge, Button, Group, Select, Stack, Table, Text } from '@mantine/core'
+import { Alert, Badge, Button, Divider, Group, NumberInput, Select, Stack, Table, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { IconPlayerPlay, IconRefresh, IconSend } from '@tabler/icons-react'
+import { IconFlask, IconPlayerPlay, IconPlayerStop, IconRefresh, IconSend, IconTrash } from '@tabler/icons-react'
 import type { BitrixPipeline, DispatchList, LeadStatus } from '@shared/types'
 import { Loading } from '@/components/Loading'
 import { PanelShell } from '@/components/dashboard/common'
+import { useStopDispatch } from '@/components/dashboard/ConversationLists'
 import { api } from '@/lib/api'
 import { phoneFmt } from '@/lib/format'
 import { qk, useAgentQueue, useAgents, useMe } from '@/lib/queries'
@@ -39,6 +40,8 @@ export function DispatchPanel() {
   const [stage, setStage] = useState<string | null>(null)
   const [agentId, setAgentId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [testCount, setTestCount] = useState<number | string>(5)
+  const [testBusy, setTestBusy] = useState(false)
 
   const pipes = useQuery({ queryKey: ['dispatch-pipelines'], queryFn: () => api<{ deal: BitrixPipeline[]; lead: BitrixPipeline[] }>('/dispatch/pipelines'), enabled: opened && canRun, retry: false, staleTime: 5 * 60_000 })
   // um só seletor de funil: os de negócios e o único de leads do Bitrix (a entidade vem junto da escolha)
@@ -61,6 +64,9 @@ export function DispatchPanel() {
   const q = queue.data
   const list = cards.data?.cards ?? []
   const free = useMemo(() => list.filter((c) => c.phone && FREE(c.status)), [list])
+  const stop = useStopDispatch()
+  // há disparo em andamento: contatos na fila, envio rodando ou cards sendo lidos no Bitrix
+  const running = !!q && (q.counts.queued > 0 || q.worker.running) ? true : (cards.data?.importing ?? 0) > 0 || list.some((c) => c.status === 'queued')
   const agentOptions = (agents.data ?? []).map((a) => ({ value: a.id, label: a.instanceIds.length ? a.label : `${a.label} (sem número)`, disabled: !a.instanceIds.length }))
 
   const start = async () => {
@@ -76,6 +82,35 @@ export function DispatchPanel() {
       toastErr(e)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const refreshAll = () => Promise.all([qc.invalidateQueries({ queryKey: ['agent-queue'] }), qc.invalidateQueries({ queryKey: qk.dashboard })])
+  // lista fictícia: passa pela fila de verdade (parar, "Na fila", conversas), mas nada vai ao WhatsApp nem ao Bitrix
+  const startTest = async () => {
+    if (!agentId) return
+    setTestBusy(true)
+    try {
+      const r = await api<{ created: number }>('/dispatch/test', { body: { agentId, count: Number(testCount) || 5 } })
+      notifications.show({ color: 'teal', message: `${r.created} contato(s) fictícios na fila. Eles viram conversas “[TESTE]” a cada 2–4 s; nada é enviado ao WhatsApp.` })
+      await refreshAll()
+      for (const ms of [3000, 8000]) setTimeout(() => void qc.invalidateQueries({ queryKey: qk.dashboard }), ms)
+    } catch (e) {
+      toastErr(e)
+    } finally {
+      setTestBusy(false)
+    }
+  }
+  const clearTest = async () => {
+    setTestBusy(true)
+    try {
+      const r = await api<{ removed: number }>('/dispatch/test', { method: 'DELETE' })
+      notifications.show({ color: 'teal', message: `Lista fictícia apagada (${r.removed} contato(s) e suas conversas).` })
+      await refreshAll()
+    } catch (e) {
+      toastErr(e)
+    } finally {
+      setTestBusy(false)
     }
   }
 
@@ -114,8 +149,27 @@ export function DispatchPanel() {
               <Button leftSection={<IconPlayerPlay size={16} />} onClick={start} loading={busy} disabled={!agentId || !free.length}>
                 Iniciar disparos{free.length ? ` (${free.length})` : ''}
               </Button>
+              {running && (
+                <Button color="red" variant="light" leftSection={<IconPlayerStop size={16} />} onClick={() => stop(agentId ?? undefined)}>
+                  Parar disparos
+                </Button>
+              )}
             </Group>
           </Group>
+
+          <Divider label="Teste (lista fictícia)" labelPosition="left" />
+          <Group gap="xs" align="flex-end" wrap="wrap">
+            <NumberInput label="Contatos fictícios" w={150} min={1} max={30} value={testCount} onChange={setTestCount} allowDecimal={false} />
+            <Button variant="light" color="grape" leftSection={<IconFlask size={16} />} onClick={startTest} loading={testBusy} disabled={!agentId}>
+              Disparar lista fictícia
+            </Button>
+            <Button variant="subtle" color="red" leftSection={<IconTrash size={16} />} onClick={clearTest} disabled={testBusy}>
+              Apagar testes
+            </Button>
+          </Group>
+          <Text size="xs" c="dimmed">
+            Cria contatos “[TESTE]” com telefones inexistentes e os põe na fila do agente escolhido. Servem para ver a fila, o botão de parar e as conversas funcionando; nada é enviado ao WhatsApp nem ao Bitrix.
+          </Text>
 
           {q && (q.counts.new + q.counts.queued > 0 || q.worker.running) && (
             <Alert color={!q.numbersReady || !q.inBusinessHours ? 'yellow' : 'blue'} py={6}>

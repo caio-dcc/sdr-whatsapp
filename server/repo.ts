@@ -21,6 +21,7 @@ import type {
   MessageAuthor,
   Outcome,
   OutcomeKind,
+  QueuedLead,
   BitrixSettings,
   BitrixDestination,
   OperationSettings,
@@ -47,7 +48,7 @@ export function setSecret(key: string, value: string) {
   else run('INSERT INTO secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value)
 }
 
-export const DEFAULT_BITRIX: BitrixSettings = { webhookUrl: '', entity: 'deal', categoryId: '0', stageId: '', sourceId: 'WHATSAPP', notifyUserIds: [], syncCalendar: true }
+export const DEFAULT_BITRIX: BitrixSettings = { webhookUrl: '', entity: 'deal', categoryId: '0', stageId: '', sourceId: 'WHATSAPP', notifyUserIds: [], mentionUserIds: ['184260', '178968'], syncCalendar: true }  // padrão: Deborah Gomes e Caio Marques
 export const DEFAULT_OPERATION: OperationSettings = {
   nudgeAfterMinutes: 60,
   giveUpAfterMinutes: 720,
@@ -268,7 +269,7 @@ export function deleteCollaborator(id: string) {
 
 /* ------------------------------ instâncias ------------------------------ */
 
-export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', company: '', extra: '', tts: false, ttsVoice: 'nova', messages: { ...DEFAULT_MESSAGES }, reaskEnabled: true }
+export const DEFAULT_AGENT: AgentConfig = { enabled: true, name: 'Ana', role: '', company: '', extra: '', tts: false, ttsVoice: 'nova', messages: { ...DEFAULT_MESSAGES }, reaskEnabled: true }
 const today = () => new Date().toISOString().slice(0, 10)
 
 /* ------------------------------ agentes ------------------------------ */
@@ -282,6 +283,15 @@ const toAgent = (r: any): Agent => ({
   id: r.id,
   label: r.label,
   name: r.name,
+  role: r.role ?? '',
+  sellerIds: (() => {
+    try {
+      const v = JSON.parse(r.seller_ids || '[]')
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+    } catch {
+      return []
+    }
+  })(),
   company: r.company,
   extra: r.extra,
   tts: !!r.tts,
@@ -307,22 +317,23 @@ export function resolveAgent(ref: string): Agent | undefined {
   const f = fold(t)
   return list.find((a) => fold(a.label) === f) ?? list.find((a) => fold(a.name) === f)
 }
-export function createAgent(p: { label: string; name?: string; company?: string; extra?: string }) {
+export function createAgent(p: { label: string; name?: string; role?: string; company?: string; extra?: string }) {
   const id = uid()
-  run('INSERT INTO agents (id, label, name, company, extra, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, p.label, p.name?.trim() || DEFAULT_AGENT.name, p.company ?? '', p.extra ?? '', now())
+  run('INSERT INTO agents (id, label, name, role, company, extra, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, p.label, p.name?.trim() || DEFAULT_AGENT.name, p.role?.trim() ?? '', p.company ?? '', p.extra ?? '', now())
   emit({ type: 'agent' })
   return getAgent(id)!
 }
-export function patchAgent(id: string, p: { label?: string; name?: string; company?: string; extra?: string; tts?: boolean; ttsVoice?: string; messages?: Partial<AgentMessages>; reaskEnabled?: boolean }) {
+export function patchAgent(id: string, p: { label?: string; name?: string; role?: string; sellerIds?: string[]; company?: string; extra?: string; tts?: boolean; ttsVoice?: string; messages?: Partial<AgentMessages>; reaskEnabled?: boolean }) {
   const cur = getAgent(id)
   if (!cur) return undefined
-  run('UPDATE agents SET label = ?, name = ?, company = ?, extra = ?, tts = ?, tts_voice = ? WHERE id = ?', p.label ?? cur.label, p.name?.trim() || cur.name, p.company ?? cur.company, p.extra ?? cur.extra, +(p.tts ?? cur.tts), p.ttsVoice ?? cur.ttsVoice, id)
+  run('UPDATE agents SET label = ?, name = ?, role = ?, company = ?, extra = ?, tts = ?, tts_voice = ? WHERE id = ?', p.label ?? cur.label, p.name?.trim() || cur.name, p.role?.trim() ?? cur.role, p.company ?? cur.company, p.extra ?? cur.extra, +(p.tts ?? cur.tts), p.ttsVoice ?? cur.ttsVoice, id)
   if (p.messages) {
     const m = { ...cur.messages, ...p.messages }
     // texto igual ao padrão (ou vazio) = usa o padrão
     const own = (k: keyof AgentMessages) => (m[k].trim() && m[k].trim() !== DEFAULT_MESSAGES[k] ? m[k].trim() : '')
     run('UPDATE agents SET msg_confirm = ?, msg_reask = ?, msg_nudge = ?, msg_after = ? WHERE id = ?', own('confirm'), own('reask'), own('nudge'), own('afterConfirm'), id)
   }
+  if (p.sellerIds) run('UPDATE agents SET seller_ids = ? WHERE id = ?', JSON.stringify([...new Set(p.sellerIds)]), id)
   if (p.reaskEnabled !== undefined) run('UPDATE agents SET msg_reask_off = ? WHERE id = ?', +!p.reaskEnabled, id)
   emit({ type: 'agent' })
   return getAgent(id)!
@@ -364,7 +375,7 @@ const toInstance = (r: any): Instance => {
     createdAt: r.created_at,
     agentId: agent?.id ?? null,
     // a chave do numero so vale se ele tem agente; nome, empresa e instrucoes vem do agente
-    agent: { enabled: (own.enabled ?? true) && !!agent, name: agent?.name ?? DEFAULT_AGENT.name, company: agent?.company ?? '', extra: agent?.extra ?? '', tts: agent?.tts ?? false, ttsVoice: agent?.ttsVoice ?? 'nova', messages: agent?.messages ?? { ...DEFAULT_MESSAGES }, reaskEnabled: agent?.reaskEnabled ?? true },
+    agent: { enabled: (own.enabled ?? true) && !!agent, name: agent?.name ?? DEFAULT_AGENT.name, role: agent?.role ?? '', company: agent?.company ?? '', extra: agent?.extra ?? '', tts: agent?.tts ?? false, ttsVoice: agent?.ttsVoice ?? 'nova', messages: agent?.messages ?? { ...DEFAULT_MESSAGES }, reaskEnabled: agent?.reaskEnabled ?? true },
     docCounts: agent?.docCounts ?? [0, 0, 0],
     activeConversations: get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE instance_id = ? AND mode != 'closed' AND imported = 0", r.id)?.n ?? 0,
   }
@@ -494,7 +505,51 @@ export function patchLead(id: string, p: { name?: string; cpf?: string; data?: R
   run('UPDATE leads SET name = ?, cpf = ?, data = ?, bitrix_id = ?, updated_at = ? WHERE id = ?', p.name ?? l.name, p.cpf ?? l.cpf, JSON.stringify({ ...l.data, ...p.data }), p.bitrixId ?? l.bitrixId, now(), id)
 }
 export const queuedLeadCount = () => get<{ n: number }>("SELECT COUNT(*) AS n FROM leads WHERE status IN ('new','queued')")?.n ?? 0
-export const pendingLeads = (limit = 50) => all<{ id: string }>("SELECT id FROM leads WHERE status = 'new' ORDER BY created_at LIMIT ?", limit).map((r) => r.id)
+export const pendingLeads = (limit = 50) => all<{ id: string }>("SELECT id FROM leads WHERE status = 'new' AND paused = 0 ORDER BY created_at LIMIT ?", limit).map((r) => r.id)
+/** parar (paused=1) ou liberar (paused=0) o disparo automático destes leads */
+export function setLeadPaused(ids: string[], paused: boolean) {
+  for (const id of ids) run('UPDATE leads SET paused = ? WHERE id = ?', paused ? 1 : 0, id)
+}
+/** leads de um agente (ou de todos) esperando disparo: "queued" e "new", na ordem em que vão sair */
+export const waitingLeadIds = (agentId?: string) =>
+  all<{ id: string }>(`SELECT id FROM leads WHERE status IN ('queued','new')${agentId ? ' AND agent_id = ?' : ''}`, ...(agentId ? [agentId] : [])).map((r) => r.id)
+/** fila de disparo para a lista "Conversas": quem está "Na fila" (queued) e quem aguarda (new), do próximo ao último */
+export const queuedLeadList = (limit = 200): QueuedLead[] =>
+  all<{ id: string; name: string | null; phone: string; status: LeadStatus; bitrix_id: string | null; paused: number; agent_label: string | null; updated_at: number }>(
+    `SELECT l.id, l.name, l.phone, l.status, l.bitrix_id, l.paused, a.label AS agent_label, l.updated_at FROM leads l LEFT JOIN agents a ON a.id = l.agent_id
+     WHERE l.status IN ('queued','new') ORDER BY CASE l.status WHEN 'queued' THEN 0 ELSE 1 END, l.updated_at, l.created_at LIMIT ?`,
+    limit,
+  ).map((r) => ({ id: r.id, name: r.name, phone: r.phone, status: r.status, bitrixId: r.bitrix_id, paused: !!r.paused, agentLabel: r.agent_label, updatedAt: r.updated_at }))
+/** lista fictícia de teste: leads (source 'teste') com telefones inexistentes; nada deles vai ao WhatsApp */
+const TEST_NAMES = ['Maria Aparecida Souza', 'João Batista Lima', 'Ana Paula Ferreira', 'Carlos Eduardo Alves', 'Fernanda Ribeiro', 'Paulo Henrique Costa', 'Luciana Martins', 'Roberto Carlos Pinto', 'Sandra Regina Dias', 'Antônio Marcos Rocha', 'Patrícia Gomes', 'José Ricardo Nunes', 'Cláudia Teixeira', 'Marcos Vinícius Melo', 'Teresa Cristina Barros']
+export function createTestLeads(n: number): string[] {
+  const t = now()
+  const base = get<{ n: number }>("SELECT COUNT(*) AS n FROM leads WHERE source = 'teste'")?.n ?? 0
+  const ids: string[] = []
+  for (let i = 0; i < n; i++) {
+    const k = base + i + 1
+    const id = uid()
+    run("INSERT INTO leads (id, phone, name, data, source, created_at, updated_at) VALUES (?, ?, ?, '{}', 'teste', ?, ?)", id, `55000000${String(k).padStart(5, '0')}`, `[TESTE] ${TEST_NAMES[(k - 1) % TEST_NAMES.length]}`, t + i, t + i)
+    ids.push(id)
+  }
+  emit({ type: 'lead' })
+  return ids
+}
+/** apaga toda a lista fictícia (leads, conversas e mensagens de teste) */
+export function clearTestLeads(): number {
+  const leads = all<{ id: string }>("SELECT id FROM leads WHERE source = 'teste'").map((r) => r.id)
+  for (const id of leads) {
+    for (const c of all<{ id: string }>('SELECT id FROM conversations WHERE lead_id = ?', id)) {
+      run('DELETE FROM events WHERE conversation_id = ?', c.id)
+      run('DELETE FROM conversations WHERE id = ?', c.id)
+    }
+    run('DELETE FROM leads WHERE id = ?', id)
+  }
+  emit({ type: 'lead' })
+  emit({ type: 'agent' })
+  return leads.length
+}
+export const needsHumanCount = () => get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE mode != 'closed' AND needs_human = 1")?.n ?? 0
 
 /* ------------------------------ conversas ------------------------------ */
 
@@ -622,7 +677,7 @@ export function touchHookStat(hookId: string, result: string) {
 }
 export const lastConversationForLead = (leadId: string) => get<{ id: string }>('SELECT id FROM conversations WHERE lead_id = ? ORDER BY created_at DESC LIMIT 1', leadId)?.id
 
-export function createConversation(p: { leadId: string; instanceId: string; jid: string; lid?: string | null }) {
+export function createConversation(p: { leadId: string; instanceId: string | null; jid: string; lid?: string | null }) {
   const id = uid()
   const t = now()
   run('INSERT INTO conversations (id, lead_id, instance_id, jid, lid, last_message_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, p.leadId, p.instanceId, p.jid, p.lid ?? null, t, t)

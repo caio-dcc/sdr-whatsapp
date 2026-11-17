@@ -152,6 +152,24 @@ try {
 } catch {
   /* coluna já existe */
 }
+try {
+  // vendedores (collaborators.id, JSON) entre os quais o agente distribui as reuniões que agenda no Bitrix
+  db.exec("ALTER TABLE agents ADD COLUMN seller_ids TEXT NOT NULL DEFAULT '[]'")
+} catch {
+  /* coluna já existe */
+}
+try {
+  // cargo/função com que o agente se apresenta (vazio = só nome e empresa)
+  db.exec("ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT ''")
+} catch {
+  /* coluna já existe */
+}
+try {
+  // 1 = disparo parado pela equipe: o lead continua "novo", mas o agendador não o coloca mais na fila sozinho
+  db.exec('ALTER TABLE leads ADD COLUMN paused INTEGER NOT NULL DEFAULT 0')
+} catch {
+  /* coluna já existe */
+}
 
 try {
   // conversa trazida do histórico do WhatsApp (só consulta/atendimento humano: o agente nunca responde, fora de relatórios e do fallback)

@@ -2,7 +2,7 @@ import type { DispatchCard, DispatchList, LeadStatus } from '@shared/types'
 import { call, bitrixConfigured, fieldMeta, BitrixError } from './bitrix'
 import { findPhone, importCard } from './bitrixIntake'
 import { all } from './db'
-import { enqueueLead, pickupPending } from './flows/outbound'
+import { enqueueLead, pickupPending, stopQueue } from './flows/outbound'
 import * as repo from './repo'
 import { errMsg } from './util'
 
@@ -61,6 +61,30 @@ export async function listStageCards(entity: 'deal' | 'lead', pipelineId: string
 const toCard = (entity: 'deal' | 'lead', rec: any, phone: string | null, name: string | null): DispatchCard => ({ ref: `${entity}:${rec.ID}`, entity, title: rec.TITLE ?? null, name, phone, status: null })
 
 let importing = 0
+/** leituras em segundo plano em andamento, por agente (para o botão "Parar disparos" interromper a importação dos cards) */
+const runs = new Map<string, Set<{ cancelled: boolean }>>()
+
+/** lista fictícia: cria N contatos de teste e os coloca na fila do agente (sem WhatsApp, sem Bitrix) */
+export function startTestDispatch(agentId: string, count: number): number {
+  const agent = repo.getAgent(agentId)
+  if (!agent) throw new Error('Agente não encontrado.')
+  const ids = repo.createTestLeads(Math.max(1, Math.min(30, count)))
+  for (const id of ids) {
+    repo.setLeadAgent(id, agent.id)
+    repo.setLeadPaused([id], false)
+    enqueueLead(id)
+  }
+  repo.logEvent('first_contact', `Lista fictícia de ${ids.length} contato(s) colocada na fila do agente “${agent.label}” (teste).`)
+  return ids.length
+}
+
+/** para os disparos do agente (ou de todos): interrompe a leitura dos cards e tira os contatos da fila. Devolve quantos saíram da fila. */
+export function stopDispatch(agentId?: string): number {
+  for (const [id, set] of runs) if (!agentId || id === agentId) for (const r of set) r.cancelled = true
+  const n = stopQueue(agentId)
+  repo.logEvent('first_contact', `Disparos parados pela equipe${agentId ? ` (agente “${repo.getAgent(agentId)?.label ?? agentId}”)` : ''}: ${n} contato(s) saíram da fila.`)
+  return n
+}
 
 /**
  * Coloca os cards na fila de prospecção NA ORDEM recebida. A leitura de cada card no Bitrix é lenta, então roda em
@@ -73,12 +97,19 @@ export function startDispatch(refs: string[], agentId: string): number {
   const list = refs.filter((r) => /^(deal|lead):\d{1,12}$/.test(r)).slice(0, MAX_CARDS)
   if (!list.length) return 0
   importing += list.length
+  const run = { cancelled: false }
+  runs.set(agent.id, (runs.get(agent.id) ?? new Set()).add(run))
   void (async () => {
     let queued = 0
     for (const ref of list) {
+      if (run.cancelled) {
+        importing--
+        continue
+      }
       try {
         const [entity, id] = ref.split(':') as ['deal' | 'lead', string]
         const card = await importCard(entity, id)
+        if (run.cancelled) continue
         if (!card.phone) {
           repo.logEvent('bitrix_intake', `Disparos: card ${ref} sem telefone válido; pulado.`, { level: 'warn' })
           continue
@@ -94,6 +125,7 @@ export function startDispatch(refs: string[], agentId: string): number {
           repo.setLeadStatus(r.lead.id, 'new')
         }
         repo.setLeadAgent(r.lead.id, agent.id)
+        repo.setLeadPaused([r.lead.id], false)
         enqueueLead(r.lead.id)
         queued++
       } catch (e) {
@@ -102,6 +134,8 @@ export function startDispatch(refs: string[], agentId: string): number {
         importing--
       }
     }
+    runs.get(agent.id)?.delete(run)
+    if (run.cancelled) return
     repo.logEvent('first_contact', `Lista de disparos do agente “${agent.label}”: ${queued} de ${list.length} card(s) entraram na fila, em ordem.`)
     pickupPending()
   })()

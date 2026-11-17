@@ -32,17 +32,22 @@ server.on('upgrade', (req, socket, head) => {
   if (url.pathname !== '/ws' || !originAllowed(req.headers.origin) || !meOf(req as never)) return void socket.destroy()
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
 })
-// agrupa rajadas (várias mensagens em sequência) num único envio por tipo/id a cada 120 ms
+// o 1º aviso sai na hora (a resposta aparece sem espera); o que chegar em rajada logo depois é agrupado a cada 60 ms
 const pendingMsgs = new Map<string, RealtimeMsg>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
+const flush = () => {
+  const batch = JSON.stringify([...pendingMsgs.values()])
+  pendingMsgs.clear()
+  for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(batch)
+}
 bus.on('rt', (m: RealtimeMsg) => {
   pendingMsgs.set(JSON.stringify(m), m)
-  flushTimer ??= setTimeout(() => {
+  if (flushTimer) return
+  flush()
+  flushTimer = setTimeout(() => {
     flushTimer = null
-    const batch = JSON.stringify([...pendingMsgs.values()])
-    pendingMsgs.clear()
-    for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(batch)
-  }, 120)
+    if (pendingMsgs.size) flush()
+  }, 60)
 })
 setInterval(() => {
   for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.ping()

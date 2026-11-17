@@ -86,6 +86,8 @@ export interface AgentConfig {
   enabled: boolean
   /** nome com que o SDR se apresenta */
   name: string
+  /** cargo/função com que se apresenta (ex.: "consultora"); vazio = só nome e empresa */
+  role: string
   company: string
   /** instruções extras livres */
   extra: string
@@ -105,6 +107,10 @@ export interface Agent {
   label: string
   /** nome com que o SDR se apresenta ao cliente */
   name: string
+  /** cargo/função com que se apresenta; vazio = só nome e empresa */
+  role: string
+  /** vendedores (Collaborator.id) que recebem as reuniões agendadas por este agente; vazio = todos os vendedores */
+  sellerIds: string[]
   company: string
   extra: string
   /** responde por áudio (voz sintetizada) em vez de texto, para acessibilidade */
@@ -406,6 +412,8 @@ export interface BitrixSettings {
   sourceId: string
   /** usuários do Bitrix avisados em fechamentos prioritários (além do vendedor escolhido) */
   notifyUserIds: string[]
+  /** usuários do Bitrix mencionados no card (comentário) quando uma reunião é marcada */
+  mentionUserIds: string[]
   /** cria o compromisso também no calendário do Bitrix */
   syncCalendar: boolean
 }
@@ -493,7 +501,22 @@ export interface BitrixUser {
 
 /* ------------------------------ dashboard e relatório ------------------------------ */
 
+/** contato esperando disparo (aparece em "Conversas" com a situação "Na fila") */
+export interface QueuedLead {
+  id: string
+  name: string | null
+  phone: string
+  status: LeadStatus
+  bitrixId: string | null
+  /** disparo parado pela equipe */
+  paused: boolean
+  agentLabel: string | null
+  updatedAt: number
+}
+
 export interface DashboardData {
+  /** fila de disparo: quem ainda não recebeu a 1ª mensagem */
+  queue: QueuedLead[]
   instances: Instance[]
   running: Conversation[]
   /** total de conversas em andamento (a lista `running` vem limitada) */

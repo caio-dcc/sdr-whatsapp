@@ -190,10 +190,13 @@ export function bitrixDate(ts: number, timeZone: string) {
   return `${o.year}-${o.month}-${o.day} ${pad(Number(o.hour))}:${o.minute}:${o.second}`
 }
 
-export async function createCalendarEvent(p: { ownerId: string; name: string; description: string; startTs: number; endTs: number; timezone: string }): Promise<string> {
+/** vínculo do evento com o card (campo UF_CRM_CAL_EVENT): D_<id> negócio · L_<id> lead */
+export const crmLinkOf = (entity: 'deal' | 'lead', id: string) => `${entity === 'deal' ? 'D' : 'L'}_${id}`
+
+export async function createCalendarEvent(p: { ownerId: string; name: string; description: string; startTs: number; endTs: number; timezone: string; crm?: string }): Promise<string> {
   const sec = await call<any[]>('calendar.section.get', { type: 'user', ownerId: p.ownerId })
   const section = sec.result?.[0]?.ID
-  const r = await call<number | string>('calendar.event.add', {
+  const body = {
     type: 'user',
     ownerId: p.ownerId,
     ...(section ? { section } : {}),
@@ -208,6 +211,31 @@ export async function createCalendarEvent(p: { ownerId: string; name: string; de
     is_meeting: 'Y',
     meeting: { notify: true, open: false, reinvite: false },
     remind: [{ type: 'min', count: 30 }],
-  })
-  return String(r.result)
+  }
+  // com o card vinculado, a reunião aparece também no calendário/linha do tempo do negócio; se o portal recusar o vínculo, cria sem ele
+  if (p.crm) {
+    try {
+      return String((await call<number | string>('calendar.event.add', { ...body, UF_CRM_CAL_EVENT: [p.crm] })).result)
+    } catch {
+      /* tenta sem o vínculo */
+    }
+  }
+  return String((await call<number | string>('calendar.event.add', body)).result)
+}
+
+const userNames = new Map<string, string>()
+/** nome do usuário do Bitrix (para a menção); sem acesso ao nome, usa o ID */
+async function userName(id: string): Promise<string> {
+  const hit = userNames.get(id)
+  if (hit) return hit
+  const r = await call<any[]>('user.get', { ID: id }).catch(() => null)
+  const u = r?.result?.[0]
+  const name = u ? [u.NAME, u.LAST_NAME].filter(Boolean).join(' ').trim() : ''
+  if (name) userNames.set(id, name)
+  return name || `Usuário ${id}`
+}
+/** menções do Bitrix ([USER=id]Nome[/USER]) para colocar em comentários do card */
+export async function mentions(ids: string[]): Promise<string> {
+  const names = await Promise.all(ids.map(async (id) => `[USER=${id}]${await userName(id)}[/USER]`))
+  return names.join(' ')
 }

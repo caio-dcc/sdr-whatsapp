@@ -59,9 +59,8 @@ function statsOf(agentId: string): AgentStats {
 
 const hhmm = (b: { enabled: boolean; start: string; end: string }) => (b.enabled ? `${b.start}–${b.end}` : 'sem restrição de horário')
 
-function behaviorOf(agentName: string, company: string): AgentBehavior {
+function behaviorOf(agentName: string, company: string, role: string): AgentBehavior {
   const op = operationSettings()
-  const role = ROLE_BY_KIND.sdr
   const co = company.trim() || 'nossa empresa'
   // ferramentas reais (só nomes e descrições: nada é executado aqui)
   const noop = { simulate: true, lead: () => ({}) as never, patchLead: () => undefined, messages: () => [], closing: () => ({ stage: 'engaged' as const, since: null }), setClosing: () => undefined, scheduleMeeting: () => undefined, log: () => undefined }
@@ -70,6 +69,7 @@ function behaviorOf(agentName: string, company: string): AgentBehavior {
     rules: [
       { id: 'identidade', title: 'Quem é e como fala de si (1ª pessoa)', items: identityRules({ name: agentName.trim() || 'Ana', role, company: co, client: '{nome do cliente}' }) },
       { id: 'estilo', title: 'Idioma e estilo', items: styleRules('(o tom escolhido na prospecção; ver “Tons de voz”)') },
+      { id: 'contexto', title: RULES.contexto.title, items: RULES.contexto.items },
       { id: 'agenda', title: RULES.agenda.title, items: RULES.agenda.items },
       { id: 'sigilo', title: RULES.sigilo.title, items: RULES.sigilo.items },
     ],
@@ -119,7 +119,7 @@ export function buildDossier(agentId: string): AgentDossier | undefined {
     llm: { provider: llm.provider, model: llm.models[llm.provider], hasKey: !!apiKeyFor(llm.provider), fallbacks: fallbackProviders().map((p) => ({ provider: p, model: llm.models[p] })) },
     cadence: { nudgeAfterMinutes: op.nudgeAfterMinutes, giveUpAfterMinutes: op.giveUpAfterMinutes, debounceSeconds: op.debounceSeconds, replyDelayMin: op.replyDelayMin, replyDelayMax: op.replyDelayMax, dailyLimitPerNumber: op.dailyLimitPerNumber, businessHours: op.businessHours },
     stats: statsOf(agentId),
-    behavior: behaviorOf(agent.name, agent.company),
+    behavior: behaviorOf(agent.name, agent.company, agent.role),
   }
 }
 

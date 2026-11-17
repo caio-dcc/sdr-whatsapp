@@ -36,6 +36,11 @@ describe('classificação das respostas', () => {
   it('não confunde dúvida com recusa', () => {
     assert.equal(ruleReply('não entendi, pode explicar melhor?', 'engaged'), null)
     assert.equal(ruleReply('qual o valor?', 'engaged'), null)
+    assert.equal(ruleReply('Não estou entendendo', 'engaged'), null)
+    assert.equal(ruleReply('Que Karen?!', 'engaged'), null)
+    assert.equal(ruleReply('Não estou entendendo', 'confirming'), null)
+    assert.equal(ruleReply('não sei do que se trata', 'engaged'), null)
+    assert.equal(ruleReply('não consigo falar agora', 'engaged'), null)
   })
 })
 

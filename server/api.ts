@@ -14,7 +14,9 @@ import { enqueueLead, pickInstance, pickupPending } from './flows/outbound'
 import { finishConversation, summarize } from './flows/outcome'
 import { ARGUMENTS, analyzeConversation, guideAgent } from './flows/guide'
 import { buildAgentQueue, newLeadIds } from './agent/queue'
-import { listStageCards, startDispatch } from './dispatch'
+import { listStageCards, startDispatch, startTestDispatch, stopDispatch } from './dispatch'
+import { bookMeetingInBitrix } from './flows/bookMeeting'
+import { brTs } from './flows/schedule'
 import { buildInsights } from './insights'
 import { paymentSettings } from './payments'
 import { readiness } from './readiness'
@@ -174,8 +176,9 @@ api.get('/dashboard', (_req, res) => {
     runningTotal: repo.countRunning(),
     runningBitrixTotal: repo.countRunning(true),
     finished: repo.listConversations({ state: 'finished', limit: 100 }),
-    needsHuman: repo.listConversations({ state: 'running', limit: 500 }).filter((c) => c.needsHuman).length,
+    needsHuman: repo.needsHumanCount(),
     queuedLeads: repo.queuedLeadCount(),
+    queue: repo.queuedLeadList(),
   }
   res.json(data)
 })
@@ -230,6 +233,17 @@ api.post('/conversations/:id/summarize', async (req, res) => {
   if (text) repo.patchConversation(id, { summary: text })
   res.json({ summary: text || '' })
 })
+/** botão "Agendar reunião no Bitrix": a IA lê a conversa (ou usa o horário informado, AAAA-MM-DDTHH:mm de Brasília), agenda no calendário de um vendedor sorteado e o avisa */
+api.post('/conversations/:id/book-meeting', takeover, async (req, res) => {
+  const b = z.object({ inicio: z.string().regex(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/).optional() }).parse(req.body ?? {})
+  try {
+    res.json(await bookMeetingInBitrix(String(req.params.id), { startTs: b.inicio ? brTs(b.inicio.slice(0, 10), b.inicio.slice(11, 16)) : undefined, by: req.me!.name }))
+  } catch (e) {
+    throw bad(errMsg(e))
+  }
+})
+/** vendedores ativos (para escolher no agente quem recebe as reuniões) */
+api.get('/sellers', (_req, res) => void res.json(repo.sellers().map((s) => ({ id: s.id, name: s.name, hasBitrixUser: !!s.bitrixUserId }))))
 api.post('/conversations/:id/takeover', takeover, (req, res) => {
   const out = setMode(String(req.params.id), 'human', { id: req.me!.id, name: req.me!.name })
   if (!out) throw notFound()
@@ -342,12 +356,12 @@ const trainer = (req: express.Request) => {
 api.get('/agents', (_req, res) => void res.json(repo.listAgents()))
 api.get('/agents/overview', (_req, res) => void res.json(buildAgentsOverview()))
 api.post('/agents', admin, (req, res) => {
-  const b = z.object({ label: z.string().min(1).max(60), name: z.string().max(60).optional(), company: z.string().max(120).optional() }).parse(req.body)
+  const b = z.object({ label: z.string().min(1).max(60), name: z.string().max(60).optional(), role: z.string().max(60).optional(), company: z.string().max(120).optional() }).parse(req.body)
   res.json(repo.createAgent(b))
 })
 api.patch('/agents/:id', (req, res) => {
   trainer(req)
-  const b = z.object({ label: z.string().min(1).max(60).optional(), name: z.string().max(60).optional(), company: z.string().max(120).optional(), extra: z.string().max(6000).optional(), tts: z.boolean().optional(), ttsVoice: z.enum(TTS_VOICES.map((v) => v.value) as [string, ...string[]]).optional(), messages: z.object({ confirm: z.string().max(800), reask: z.string().max(800), nudge: z.string().max(800), afterConfirm: z.string().max(1200) }).partial().optional(), reaskEnabled: z.boolean().optional() }).parse(req.body)
+  const b = z.object({ label: z.string().min(1).max(60).optional(), name: z.string().max(60).optional(), role: z.string().max(60).optional(), sellerIds: z.array(z.string().max(40)).max(50).optional(), company: z.string().max(120).optional(), extra: z.string().max(6000).optional(), tts: z.boolean().optional(), ttsVoice: z.enum(TTS_VOICES.map((v) => v.value) as [string, ...string[]]).optional(), messages: z.object({ confirm: z.string().max(800), reask: z.string().max(800), nudge: z.string().max(800), afterConfirm: z.string().max(1200) }).partial().optional(), reaskEnabled: z.boolean().optional() }).parse(req.body)
   const out = repo.patchAgent(String(req.params.id), b)
   if (!out) throw notFound('Agente não encontrado.')
   res.json(out)
@@ -370,6 +384,7 @@ api.post('/agents/:id/queue/start', takeover, (req, res) => {
   const agent = repo.getAgent(id)
   if (!agent) throw notFound('Agente não encontrado.')
   const ids = newLeadIds(id)
+  repo.setLeadPaused(ids, false)
   for (const leadId of ids) enqueueLead(leadId)
   repo.logEvent('first_contact', `Fila do agente “${agent.label}” disparada pela equipe: ${ids.length} lead(s) enfileirado(s).`)
   res.json({ started: ids.length, queue: buildAgentQueue(id) })
@@ -399,6 +414,24 @@ api.post('/dispatch/start', takeover, (req, res) => {
   } catch (e) {
     throw bad(errMsg(e))
   }
+})
+
+/** lista fictícia para testar a fila, o botão de parar e as conversas, sem enviar nada ao WhatsApp */
+api.post('/dispatch/test', takeover, (req, res) => {
+  const b = z.object({ agentId: z.string().min(1), count: z.number().int().min(1).max(30).default(5) }).parse(req.body)
+  try {
+    res.json({ created: startTestDispatch(b.agentId, b.count) })
+  } catch (e) {
+    throw bad(errMsg(e))
+  }
+})
+api.delete('/dispatch/test', takeover, (_req, res) => {
+  res.json({ removed: repo.clearTestLeads() }) // quem estava na fila em memória é ignorado (o lead não existe mais)
+})
+/** botão "Parar disparos": tira da fila os contatos que ainda não receberam a 1ª mensagem (sem agentId = todos os agentes) */
+api.post('/dispatch/stop', takeover, (req, res) => {
+  const b = z.object({ agentId: z.string().min(1).optional() }).parse(req.body ?? {})
+  res.json({ stopped: stopDispatch(b.agentId) })
 })
 
 /*
@@ -541,12 +574,19 @@ api.post('/conversations/:id/analysis', takeover, async (req, res) => {
   if (!repo.getConversation(String(req.params.id))) throw notFound('Conversa não encontrada.')
   res.json(await analyzeConversation(String(req.params.id)))
 })
-api.delete('/agents/:id', admin, (req, res) => {
+/** ?cascade=1: exclui também os números (conexões) do agente; as conversas já feitas ficam no histórico, sem número */
+api.delete('/agents/:id', admin, async (req, res) => {
   const a = repo.getAgent(String(req.params.id))
   if (!a) throw notFound('Agente não encontrado.')
-  if (a.instanceIds.length) throw bad(`Este agente ainda atende ${a.instanceIds.length} número(s). Passe os números para outro agente antes de excluir.`)
+  const cascade = req.query.cascade === '1'
+  if (a.instanceIds.length && !cascade) throw bad(`Este agente ainda atende ${a.instanceIds.length} número(s). Passe os números para outro agente antes de excluir, ou exclua em cascata.`)
+  stopDispatch(a.id) // tira da fila os disparos pendentes dele
+  for (const id of a.instanceIds) {
+    await wa.destroy(id).catch(() => undefined)
+    repo.deleteInstance(id)
+  }
   repo.deleteAgent(a.id)
-  res.json({ ok: true })
+  res.json({ ok: true, instancesDeleted: a.instanceIds.length })
 })
 /** webhooks (funil/etapa) atendidos pelos números do agente; a escolha dos números fica em Configurações → Bitrix24 */
 api.get('/agents/:id/hooks', (req, res) => {
@@ -720,7 +760,7 @@ api.get('/settings', admin, (_req, res) => {
   res.json(out)
 })
 api.put('/settings/bitrix', admin, (req, res) => {
-  const b = z.object({ webhookUrl: z.string().max(300), entity: z.enum(['deal', 'lead']), categoryId: z.string().max(20), stageId: z.string().max(60), sourceId: z.string().max(40), notifyUserIds: z.array(z.string()), syncCalendar: z.boolean() }).parse(req.body)
+  const b = z.object({ webhookUrl: z.string().max(300), entity: z.enum(['deal', 'lead']), categoryId: z.string().max(20), stageId: z.string().max(60), sourceId: z.string().max(40), notifyUserIds: z.array(z.string()), mentionUserIds: z.array(z.string()).default([]), syncCalendar: z.boolean() }).parse(req.body)
   const url = b.webhookUrl.trim()
   if (url && !/^https:\/\/.+\/rest\/\d+\/[A-Za-z0-9]+\/?$/.test(url)) throw bad('URL inválida: precisa ser um webhook de entrada (https://empresa.bitrix24.com.br/rest/1/xxxxxxxx/), e não o endereço de um card. Crie em Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada.')
   repo.setSetting('bitrix', { ...b, webhookUrl: url })

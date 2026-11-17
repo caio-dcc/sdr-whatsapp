@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { ActionIcon, Alert, Badge, Button, Card, Checkbox, Divider, Drawer, Group, Input, Modal, MultiSelect, ScrollArea, SegmentedControl, Stack, Switch, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
+import { NewAgentWizard } from '@/components/agents/NewAgentWizard'
 import { Dropzone } from '@mantine/dropzone'
 import { notifications } from '@mantine/notifications'
 import { IconInfoCircle, IconRestore, IconArrowRight, IconClipboardText, IconEye, IconFileText, IconPlus, IconTrash, IconUpload } from '@tabler/icons-react'
@@ -163,6 +164,9 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
   const { data: docs = [] } = useQuery({ queryKey: qk.docs(current ?? ''), queryFn: () => api<AgentDocMeta[]>(`/agents/${current}/docs`), enabled: !!current && open })
   const [label, setLabel] = useState('')
   const [name, setName] = useState('')
+  const [role, setRole] = useState('')
+  const [sellerIds, setSellerIds] = useState<string[]>([])
+  const { data: sellers = [] } = useQuery({ queryKey: ['sellers'], queryFn: () => api<{ id: string; name: string; hasBitrixUser: boolean }[]>('/sellers'), enabled: open, staleTime: 60_000 })
   const [company, setCompany] = useState('')
   const [extra, setExtra] = useState('')
   const [tts, setTts] = useState(false)
@@ -171,7 +175,6 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
   const [ttsVoice, setTtsVoice] = useState('nova')
   const [saving, setSaving] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [newLabel, setNewLabel] = useState('')
 
   // ao abrir: o agente pedido (ou o primeiro)
   useEffect(() => {
@@ -186,6 +189,8 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
     if (agent) {
       setLabel(agent.label)
       setName(agent.name)
+      setRole(agent.role)
+      setSellerIds(agent.sellerIds)
       setCompany(agent.company)
       setExtra(agent.extra)
       setMsgs(agent.messages)
@@ -200,7 +205,7 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
   const save = async () => {
     setSaving(true)
     try {
-      await api(`/agents/${current}`, { method: 'PATCH', body: { label, name, company, extra, tts, ttsVoice, messages: msgs, reaskEnabled: reask } })
+      await api(`/agents/${current}`, { method: 'PATCH', body: { label, name, role, sellerIds, company, extra, tts, ttsVoice, messages: msgs, reaskEnabled: reask } })
       await Promise.all([refresh(), qc.invalidateQueries({ queryKey: qk.dashboard })])
       notifications.show({ color: 'teal', message: 'Configuração do agente salva.' })
     } catch (e) {
@@ -209,21 +214,11 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
       setSaving(false)
     }
   }
-  const create = async () => {
-    try {
-      const a = await api<{ id: string }>('/agents', { body: { label: newLabel.trim() } })
-      await refresh()
-      setCurrent(a.id)
-      setCreating(false)
-      setNewLabel('')
-    } catch (e) {
-      toast(e)
-    }
-  }
   const remove = async () => {
     if (!agent) return
     try {
-      await api(`/agents/${agent.id}`, { method: 'DELETE' })
+      await api(`/agents/${agent.id}?cascade=1`, { method: 'DELETE' })
+      await qc.invalidateQueries({ queryKey: ['agents-overview'] })
       await refresh()
       setCurrent(null)
     } catch (e) {
@@ -255,7 +250,22 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
               <TextInput label="Nome de gestão" description="Como aparece nas listas e no webhook (?agent=)." inputWrapperOrder={['label', 'input', 'description', 'error']} value={label} onChange={(e) => setLabel(e.currentTarget.value)} disabled={!canEdit} />
               <TextInput label="Nome de apresentação" description="Como o agente se apresenta ao cliente no WhatsApp." inputWrapperOrder={['label', 'input', 'description', 'error']} value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!canEdit} />
             </Group>
-            <TextInput label="Empresa" value={company} onChange={(e) => setCompany(e.currentTarget.value)} disabled={!canEdit} />
+            <Group grow align="flex-start" wrap="nowrap">
+              <TextInput label="Empresa" value={company} onChange={(e) => setCompany(e.currentTarget.value)} disabled={!canEdit} />
+              <TextInput label="Cargo / função (opcional)" description="Ex.: consultora. Vazio: o agente se apresenta só pelo nome e pela empresa." inputWrapperOrder={['label', 'input', 'description', 'error']} value={role} onChange={(e) => setRole(e.currentTarget.value)} disabled={!canEdit} />
+            </Group>
+            <MultiSelect
+              label="Vendedores que recebem as reuniões"
+              description="Ao agendar no Bitrix, o agente sorteia um destes vendedores, põe a reunião no calendário dele e o avisa. Vazio: sorteia entre todos os vendedores."
+              placeholder={sellers.length ? 'Escolha os vendedores' : 'Nenhum vendedor cadastrado (Configurações → Colaboradores)'}
+              data={sellers.map((s) => ({ value: s.id, label: s.hasBitrixUser ? s.name : `${s.name} (sem usuário do Bitrix)`, disabled: !s.hasBitrixUser }))}
+              value={sellerIds}
+              onChange={setSellerIds}
+              searchable
+              clearable
+              disabled={!canEdit}
+              nothingFoundMessage="Nenhum vendedor"
+            />
             <Textarea label="Instruções extras" description="Regras específicas deste agente (tom, público, o que nunca dizer…). Use {{campo}} para citar informações do card." autosize minRows={3} maxRows={8} value={extra} onChange={(e) => setExtra(e.currentTarget.value)} disabled={!canEdit} />
             </div>
             <Card withBorder padding="sm" radius="md" data-tour="agent-messages">
@@ -329,8 +339,13 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
                   Salvar identidade e instruções
                 </Button>
                 {admin && (
-                  <Tooltip label={agent.instanceIds.length ? 'Passe os números deste agente para outro antes de excluir' : 'Excluir este agente e seus documentos'}>
-                    <Button color="red" variant="subtle" leftSection={<IconTrash size={14} />} disabled={agent.instanceIds.length > 0} onClick={remove}>
+                  <Tooltip label={agent.instanceIds.length ? 'Exclui o agente, seus documentos e os números dele (cascata)' : 'Excluir este agente e seus documentos'}>
+                    <Button
+                      color="red"
+                      variant="subtle"
+                      leftSection={<IconTrash size={14} />}
+                      onClick={() => (agent.instanceIds.length && !window.confirm(`Excluir “${agent.label}” e também os ${agent.instanceIds.length} número(s) dele? Não dá para desfazer.`) ? undefined : remove())}
+                    >
                       Excluir agente
                     </Button>
                   </Tooltip>
@@ -351,14 +366,7 @@ export function AgentDrawer({ open, initialAgentId, onClose }: { open: boolean; 
         {!agent && <Alert color="blue">{admin ? 'Crie o primeiro agente para treinar e ligar aos números.' : 'Nenhum agente criado. Peça a um administrador.'}</Alert>}
       </Stack>
 
-      <Modal opened={creating} onClose={() => setCreating(false)} title="Novo agente" centered size="sm">
-        <Stack>
-          <TextInput label="Nome de gestão" placeholder="Ex.: Ana — Previdenciário" value={newLabel} onChange={(e) => setNewLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && newLabel.trim() && create()} />
-          <Button onClick={create} disabled={!newLabel.trim()}>
-            Criar agente
-          </Button>
-        </Stack>
-      </Modal>
+      <NewAgentWizard opened={creating} onClose={() => setCreating(false)} onCreated={(a) => setCurrent(a.id)} />
     </Drawer>
   )
 }

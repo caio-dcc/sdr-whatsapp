@@ -1,9 +1,10 @@
 import type { Outcome, OutcomeKind } from '@shared/types'
 import { OUTCOME_KIND_LABEL } from '@shared/types'
-import { addTimelineNote, bitrixConfigured, createCalendarEvent, createSuccessItem, notifyUser } from '../bitrix'
+import { addTimelineNote, bitrixConfigured, createCalendarEvent, createSuccessItem, crmLinkOf, notifyUser } from '../bitrix'
 import { complete, hasLlm } from '../agent/llm'
 import { addMessage, bitrixSettings, convRaw, destinationForLead, getConversation, getLead, listMessages, logEvent, meetingForConversation, patchConversation, patchLead, patchMeeting, sellers, setLeadStatus } from '../repo'
 import { clip, errMsg } from '../util'
+import { commentMeetingOnCard } from './cardMeeting'
 import { fmtBr, TZ } from './schedule'
 import { assessConversation } from './triage'
 
@@ -101,14 +102,23 @@ async function deliverToBitrix(convId: string, kind: OutcomeKind, note: string) 
     logEvent('bitrix', `Criação no Bitrix falhou: ${errMsg(e)}`, { conversationId: convId, level: 'error' })
   }
 
-  // compromisso no calendário do vendedor
-  if (meeting && assignee?.bitrixUserId && cfg.syncCalendar) {
+  // compromisso no calendário do vendedor, vinculado ao card (sem vendedor com usuário do Bitrix, fica na agenda de quem é mencionado)
+  let calendar = false
+  const owner = assignee?.bitrixUserId ?? cfg.mentionUserIds[0]
+  if (meeting && owner && cfg.syncCalendar) {
     try {
-      const id = await createCalendarEvent({ ownerId: assignee.bitrixUserId, name: meeting.title, description: `Cliente: ${lead.name ?? lead.phone} (+${lead.phone})\n\n${summary}`, startTs: meeting.startTs, endTs: meeting.endTs, timezone: TZ })
+      const id = await createCalendarEvent({ ownerId: owner, name: meeting.title, description: `Cliente: ${lead.name ?? lead.phone} (+${lead.phone})
+
+${summary}`, startTs: meeting.startTs, endTs: meeting.endTs, timezone: TZ, crm: created ? crmLinkOf(created.entity, created.id) : undefined })
       patchMeeting(meeting.id, { bitrixEventId: id })
+      calendar = true
     } catch (e) {
       logEvent('bitrix', `Calendário do Bitrix: ${errMsg(e)}`, { conversationId: convId, level: 'warn' })
     }
+  }
+  // comentário no card avisando a reunião, mencionando as pessoas configuradas
+  if (meeting && created) {
+    await commentMeetingOnCard(created, { startTs: meeting.startTs, sellerName: assignee?.name ?? meeting.assigneeName ?? null, calendar }).catch((e) => logEvent('bitrix', `Comentário da reunião no card: ${errMsg(e)}`, { conversationId: convId, level: 'warn' }))
   }
 
   // aviso direto aos vendedores (prioridade: todos os vendedores + usuários configurados)

@@ -11,15 +11,16 @@ import { qk, useAgents } from '@/lib/queries'
 import { QrModal } from './QrModal'
 
 /** "Nova conexão de WhatsApp": nome + agente; ao criar, abre o QR code. Usado no quadrante de Conexões e na sidebar da direita. */
-export function AddInstanceModal({ opened, onClose }: { opened: boolean; onClose: () => void }) {
+export function AddInstanceModal({ opened, onClose, agentId }: { opened: boolean; onClose: () => void; agentId?: string }) {
   const qc = useQueryClient()
   const { data: agents = [] } = useAgents()
   const [agent, setAgent] = useState<string | null>(null)
   const [label, setLabel] = useState('')
   const [qrId, setQrId] = useState<string | null>(null)
   useEffect(() => {
-    if (opened) setAgent((a) => a ?? agents[0]?.id ?? null)
-  }, [opened, agents])
+    // aberto a partir de um agente: já vem escolhido; senão, o primeiro
+    if (opened) setAgent((a) => agentId ?? a ?? agents[0]?.id ?? null)
+  }, [opened, agents, agentId])
 
   const create = async () => {
     try {

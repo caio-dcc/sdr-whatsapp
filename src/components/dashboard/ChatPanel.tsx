@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, Group, Menu, Stack, Text, Textarea, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Group, Menu, Modal, Stack, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { IconArrowRight, IconCalendarEvent, IconCheck, IconSettings, IconGitCommit, IconHandStop, IconPlayerPlay, IconRobot, IconSend, IconTrash, IconUser, IconX } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -91,6 +91,54 @@ function Thread({ conv }: { conv: ConversationDetail }) {
       ))}
       <div ref={end} />
     </div>
+  )
+}
+
+interface BookResult {
+  startTs: number
+  sellerName: string
+  calendar: boolean
+  notified: boolean
+  warnings: string[]
+}
+
+/** "Agendar reunião no Bitrix": a IA lê a conversa e agenda no calendário de um vendedor sorteado do agente, avisando-o no Bitrix */
+function BookMeeting({ conv, onDone }: { conv: ConversationDetail; onDone: () => Promise<unknown> }) {
+  const [open, setOpen] = useState(false)
+  const [when, setWhen] = useState('')
+  const [busy, setBusy] = useState(false)
+  const run = async () => {
+    setBusy(true)
+    try {
+      const r = await api<BookResult>(`/conversations/${conv.id}/book-meeting`, { body: when ? { inicio: when } : {} })
+      notifications.show({ color: 'teal', title: 'Reunião agendada', message: `${dm(r.startTs)} com ${r.sellerName}${r.calendar ? ' · no calendário do Bitrix' : ''}${r.notified ? ' · vendedor avisado' : ''}.` })
+      for (const w of r.warnings) notifications.show({ color: 'orange', message: w })
+      setOpen(false)
+      setWhen('')
+      await onDone()
+    } catch (e) {
+      toast(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <Button size="compact-xs" variant="light" color="teal" leftSection={<IconCalendarEvent size={13} />} onClick={() => setOpen(true)}>
+        {conv.meeting ? 'Reagendar no Bitrix' : 'Agendar reunião no Bitrix'}
+      </Button>
+      <Modal opened={open} onClose={() => setOpen(false)} title="Agendar reunião no Bitrix" centered size="sm">
+        <Stack gap="sm">
+          <Text size="sm">
+            A IA lê a conversa, descobre o dia e o horário combinados e cria o compromisso no calendário do Bitrix de um vendedor sorteado entre os do agente. Esse vendedor recebe uma mensagem com o resumo.
+          </Text>
+          <TextInput type="datetime-local" label="Horário (opcional)" description="Deixe vazio para a IA descobrir pela conversa. Horário de Brasília." value={when} onChange={(e) => setWhen(e.currentTarget.value)} />
+          <Button onClick={run} loading={busy} leftSection={<IconCalendarEvent size={14} />}>
+            {when ? 'Agendar neste horário' : 'Agendar pela conversa'}
+          </Button>
+        </Stack>
+      </Modal>
+    </>
   )
 }
 
@@ -228,12 +276,28 @@ export function ChatPanel() {
             </Text>
           </Group>
           <TraitBars conv={conv} />
-          {conv.meeting && (
-            <Group gap={6} wrap="nowrap">
-              <IconCalendarEvent size={14} />
-              <Text size="xs" truncate>
-                Reunião {dm(conv.meeting.startTs)} · {conv.meeting.assigneeName ?? 'sem vendedor'}
-              </Text>
+          {(conv.meeting || canTake) && (
+            <Group gap={6} wrap="nowrap" justify="space-between" onClick={(e) => e.stopPropagation()}>
+              {conv.meeting ? (
+                <Group gap={6} wrap="nowrap" miw={0}>
+                  <IconCalendarEvent size={14} style={{ flex: 'none' }} />
+                  <Text size="xs" truncate>
+                    Reunião {dm(conv.meeting.startTs)} · {conv.meeting.assigneeName ?? 'sem vendedor'}
+                  </Text>
+                </Group>
+              ) : (
+                <span />
+              )}
+              {canTake && (
+                <BookMeeting
+                  conv={conv}
+                  onDone={async () => {
+                    await qc.invalidateQueries({ queryKey: qk.dashboard })
+                    await qc.invalidateQueries({ queryKey: qk.conversation(conv.id) })
+                    await qc.invalidateQueries({ queryKey: ['meetings'] })
+                  }}
+                />
+              )}
             </Group>
           )}
           {conv.needsHuman && !closed && (

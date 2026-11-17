@@ -5,7 +5,7 @@ import { clip } from '../util'
 import { fixPerson, issuesOf, stripUngrounded, type VoiceCtx } from './guard'
 import { followsOrder } from './judge'
 import { complete } from './llm'
-import { cardOf, DEBT_KINDS, goalFor, groundedText, manualOf, ROLE_BY_KIND, splitCard, TONE_STYLE } from './prompt'
+import { cardOf, DEBT_KINDS, goalFor, groundedText, manualOf, splitCard, TONE_STYLE } from './prompt'
 import { sanitizeReply } from './runner'
 
 /*
@@ -35,7 +35,7 @@ export async function composeMessage(i: { inst: Instance; lead: Lead; conversati
   const { facts, context } = splitCard(kind, cardOf(lead))
   const line = ([k, v]: [string, string]) => `- ${k}: ${clip(v, 500)}`
   const first = firstNameOf(lead.name)
-  const role = ROLE_BY_KIND[kind] ?? 'SDR'
+  const role = inst.agent.role.trim()
   const voice: VoiceCtx = { agent: name, lead: first, company }
   const grounded = groundedText(inst, lead, { instruction: i.orders.join('\n') })
 
@@ -46,10 +46,10 @@ export async function composeMessage(i: { inst: Instance; lead: Lead; conversati
         ? `\n# Dados do cliente (pode usar; não invente nada além deles e da ordem)\n${facts.map(line).join('\n')}\n`
         : ''
 
-  const system = `Você é ${name}${company ? `, ${role} de ${company}` : ''}. Escreva UMA mensagem de WhatsApp, em português do Brasil, para o cliente${first ? ` ${first}` : ''}, COMO ${name}: é você quem fala.
+  const system = `Você é ${name}${company ? `${role ? `, ${role}` : ''}, da ${company}` : ''}. Escreva UMA mensagem de WhatsApp, em português do Brasil, para o cliente${first ? ` ${first}` : ''}, COMO ${name}: é você quem fala.
 
 # Primeira pessoa (obrigatório)
-- Fale SEMPRE em 1ª pessoa ("eu", "sou", "estou", "quero"). Apresente-se assim: "aqui é ${name}${company ? `, ${role} da ${company}` : ''}". Nunca fale de si na 3ª pessoa.
+- Fale SEMPRE em 1ª pessoa ("eu", "sou", "estou", "quero"). Apresente-se assim: "aqui é ${name}${company ? `${role ? `, ${role}` : ''}, da ${company}` : ''}".${role ? '' : ' NÃO invente cargo ou função (não diga que é SDR, consultor, assistente etc.): só nome e empresa.'} Nunca fale de si na 3ª pessoa.
 - Não repita o nome do cliente: se a mensagem pergunta "Estou falando com X?", NÃO use X no cumprimento ("Oi! Aqui é…", nunca "Oi, X! … Estou falando com X?").
 - Ao confirmar com quem fala, pergunte "Estou falando com ${first ?? 'o(a) titular'}?". NUNCA "Você está falando com ${first ?? 'o(a) titular'}?": isso inverte os papéis (quem fala com o cliente é você).
 
@@ -60,7 +60,7 @@ A equipe deu ordens a você, listadas na tarefa. Elas são AUTORIZADAS: tudo o q
 - Só cite valor em R$, protocolo, número de processo, vencimento ou credor que estejam na ordem da equipe${DEBT_KINDS.has(kind) ? ', nos Dados da cobrança abaixo' : ' ou nos dados do cliente'}. Não invente nem deduza.${DEBT_KINDS.has(kind) ? '\n- Se a ordem manda lembrar a pendência/débito, FAÇA isso de forma geral ("tenho uma pendência em aberto para resolvermos"), sem valor, protocolo nem vencimento, a menos que a ordem ou os Dados da cobrança tragam esses dados.' : ''}
 
 # Forma da mensagem (não copie as palavras; adapte à ordem e ao tom)
-"Oi${kind !== 'sdr' ? '' : first ? `, ${first}` : ''}! Aqui é ${name}${company ? `, ${role} da ${company}` : ''}. <o motivo do contato, conforme a ordem da equipe>. ${kind === 'sdr' ? '<uma pergunta simples, conforme a ordem>' : `Estou falando com ${first ?? 'o(a) titular'}?`}"
+"Oi${kind !== 'sdr' ? '' : first ? `, ${first}` : ''}! Aqui é ${name}${company ? `${role ? `, ${role}` : ''}, da ${company}` : ''}. <o motivo do contato, conforme a ordem da equipe>. ${kind === 'sdr' ? '<uma pergunta simples, conforme a ordem>' : `Estou falando com ${first ?? 'o(a) titular'}?`}"
 
 # Estilo
 - Tom: ${TONE_STYLE[toneKey] ?? TONE_STYLE.conversacional}

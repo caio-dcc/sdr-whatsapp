@@ -30,9 +30,9 @@ export interface Slot {
 const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && b0 < a1
 
 /** horários livres (com ao menos um vendedor disponível) nos próximos `days` dias */
-export function availableSlots(days = 5, max = 12, from = Date.now()): { slots: Slot[]; sellerCount: number } {
+export function availableSlots(days = 5, max = 12, from = Date.now(), only: string[] = []): { slots: Slot[]; sellerCount: number } {
   const op = operationSettings()
-  const team = sellers()
+  const team = sellers().filter((s) => !only.length || only.includes(s.id))
   if (!team.length) return { slots: [], sellerCount: 0 }
   const step = Math.max(15, op.meetingMinutes) * 60_000
   const horizon = from + (days + 1) * 86_400_000
@@ -55,9 +55,9 @@ export function availableSlots(days = 5, max = 12, from = Date.now()): { slots: 
 }
 
 /** valida o horário pedido e escolhe o vendedor livre com menos reuniões no dia */
-export function pickSeller(startTs: number, prefer?: string): { ok: true; seller: Collaborator; endTs: number } | { ok: false; reason: string } {
+export function pickSeller(startTs: number, prefer?: string, only: string[] = []): { ok: true; seller: Collaborator; endTs: number } | { ok: false; reason: string } {
   const op = operationSettings()
-  let team = sellers()
+  let team = sellers().filter((s) => !only.length || only.includes(s.id))
   if (!team.length) return { ok: false, reason: 'Nenhum vendedor cadastrado para receber reuniões.' }
   // o agente pode pedir um advogado específico da lista (pelo nome)
   if (prefer?.trim()) {

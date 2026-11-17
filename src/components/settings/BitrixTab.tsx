@@ -435,6 +435,16 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
           placeholder={users.isLoading ? 'Carregando…' : 'Selecione'}
           nothingFoundMessage="Nenhum usuário"
         />
+        <MultiSelect
+          label="Mencionar no card quando a reunião for marcada"
+          description="Cada um é citado (@) no comentário que o sistema deixa no card, junto com a data e o vendedor."
+          data={(users.data ?? []).map((u) => ({ value: u.id, label: u.name }))}
+          value={s.mentionUserIds}
+          onChange={(v) => set('mentionUserIds', v)}
+          searchable
+          placeholder={users.isLoading ? 'Carregando…' : 'Selecione'}
+          nothingFoundMessage="Nenhum usuário"
+        />
         <Switch label="Criar o compromisso também no calendário do Bitrix do vendedor" checked={s.syncCalendar} onChange={(e) => set('syncCalendar', e.currentTarget.checked)} />
         <Group>
           <Button onClick={save} loading={saving}>

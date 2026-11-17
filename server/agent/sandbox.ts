@@ -1,5 +1,5 @@
 import { MANUAL_KINDS, type Agent, type Conversation, type ConvStage, type Instance, type Lead, type ManualProspect, type Message, type PlaygroundResult, type PlaygroundScenario, type PlaygroundState, type PlaygroundTurn } from '@shared/types'
-import { classifyReply } from '../flows/classify'
+import { classifyReply, contextOf } from '../flows/classify'
 import { agentMessages, buildOpening, reAskText } from '../flows/converse'
 import { errMsg } from '../util'
 import { friendlyError, hasLlm } from './llm'
@@ -33,7 +33,7 @@ function sandboxInstance(agent: Agent, sc: PlaygroundScenario): Instance {
     lastOpenAt: null,
     createdAt: Date.now(),
     agentId: agent.id,
-    agent: { enabled: true, name: sc.agentName?.trim() || agent.name, company, extra: sc.agentExtra ?? agent.extra, tts: false, ttsVoice: agent.ttsVoice, messages: agent.messages, reaskEnabled: agent.reaskEnabled },
+    agent: { enabled: true, name: sc.agentName?.trim() || agent.name, role: agent.role, company, extra: sc.agentExtra ?? agent.extra, tts: false, ttsVoice: agent.ttsVoice, messages: agent.messages, reaskEnabled: agent.reaskEnabled },
     docCounts: agent.docCounts,
     activeConversations: 0,
   }
@@ -166,7 +166,7 @@ const OPTOUT_RE = /(parar|pare |descadastr|spam|bloque|n[aã]o (me )?(envie|mand
 async function routeIncoming(instance: Instance, lead: Lead, state: PlaygroundState, history: PlaygroundTurn[], out: PlaygroundResult): Promise<{ done: true } | { done: false; instruction?: string }> {
   const last = history[history.length - 1]
   if (!last || last.who !== 'lead') return { done: false }
-  const lastAgent = [...history].reverse().find((h) => h.who === 'agent')?.text ?? ''
+  const lastAgent = contextOf(history.map((h) => ({ who: h.who === 'lead' ? ('lead' as const) : ('agent' as const), text: h.text })))
   const manual = (lead.data as { manual?: ManualProspect }).manual
   // SDR e prospecção com instrução personalizada da equipe: sem reconfirmação, a IA responde já seguindo a instrução
   const custom = !!manual && manual.instruction.trim() !== (MANUAL_KINDS.find((k) => k.value === manual.kind)?.instruction ?? '')

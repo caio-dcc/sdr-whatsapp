@@ -5,9 +5,9 @@ import { Accordion, ActionIcon, Badge, Button, Group, Loader, SegmentedControl, 
 import { useDebouncedValue, useLocalStorage } from '@mantine/hooks'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
-import { IconCheck, IconCircleCheck, IconFilter, IconFilterOff, IconMessages, IconSearch, IconTrash, IconX } from '@tabler/icons-react'
+import { IconCheck, IconCircleCheck, IconFilter, IconFilterOff, IconMessages, IconPlayerStop, IconSearch, IconTrash, IconX } from '@tabler/icons-react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Conversation } from '@shared/types'
+import type { Conversation, QueuedLead } from '@shared/types'
 import { api } from '@/lib/api'
 import { ago, phoneFmt } from '@/lib/format'
 import { qk, useDashboard } from '@/lib/queries'
@@ -200,8 +200,84 @@ function InstanceAccordion({ list, selected, forceOpen }: { list: Conversation[]
   )
 }
 
+/** para os disparos (de todos os agentes): esvazia a fila; quem já recebeu a 1ª mensagem segue como conversa normal */
+export function useStopDispatch() {
+  const qc = useQueryClient()
+  return (agentId?: string) =>
+    modals.openConfirmModal({
+      title: 'Parar disparos',
+      children: <Text size="sm">Tirar da fila os contatos que ainda não receberam a 1ª mensagem? Eles ficam como “Aguardando” e só saem de novo quando você clicar em “Iniciar disparos”.</Text>,
+      labels: { confirm: 'Parar disparos', cancel: 'Cancelar' },
+      confirmProps: { color: 'red' },
+      onConfirm: async () => {
+        try {
+          const r = await api<{ stopped: number }>('/dispatch/stop', { body: agentId ? { agentId } : {} })
+          notifications.show({ color: 'teal', message: `Disparos parados: ${r.stopped} contato(s) saíram da fila.` })
+          await Promise.all([qc.invalidateQueries({ queryKey: qk.dashboard }), qc.invalidateQueries({ queryKey: ['agent-queue'] }), qc.invalidateQueries({ queryKey: ['dispatch-cards'] })])
+        } catch (e) {
+          notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
+        }
+      },
+    })
+}
+
+/** contatos que ainda não receberam a 1ª mensagem, na ordem de saída, com a situação "Na fila" */
+function QueueAccordion({ queue }: { queue: QueuedLead[] }) {
+  const [open, setOpen] = useState<string[]>(['queue'])
+  const waiting = queue.filter((l) => l.status === 'queued').length
+  return (
+    <Accordion multiple variant="separated" radius="sm" value={open} onChange={setOpen} chevronPosition="left" className="px-1.5 pt-1.5">
+      <Accordion.Item value="queue">
+        <Accordion.Control>
+          <Group justify="space-between" wrap="nowrap" gap={8}>
+            <Text size="sm" fw={600}>
+              Fila de disparo
+            </Text>
+            <Group gap={6} wrap="nowrap">
+              {waiting > 0 && <Badge size="sm" color="blue">{waiting} na fila</Badge>}
+              {queue.length - waiting > 0 && <Badge size="sm" color="yellow" variant="light">{queue.length - waiting} aguardando</Badge>}
+            </Group>
+          </Group>
+        </Accordion.Control>
+        <Accordion.Panel>
+          <Table.ScrollContainer minWidth={560} mah={320}>
+            <Table verticalSpacing={6} horizontalSpacing="xs" highlightOnHover={false}>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th w={36}>#</Table.Th>
+                  <Table.Th>Lead</Table.Th>
+                  <Table.Th>Número</Table.Th>
+                  <Table.Th>Card</Table.Th>
+                  <Table.Th>Agente</Table.Th>
+                  <Table.Th>Situação</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {queue.map((l, i) => (
+                  <Table.Tr key={l.id}>
+                    <Table.Td><Text size="xs" c="dimmed">{i + 1}</Text></Table.Td>
+                    <Table.Td maw={150}><Text size="xs" fw={600} truncate>{l.name ?? '—'}</Text></Table.Td>
+                    <Table.Td><Text size="xs" c="dimmed" style={{ whiteSpace: 'nowrap' }}>{phoneFmt(l.phone)}</Text></Table.Td>
+                    <Table.Td><Text size="xs" c="blue.4" style={{ whiteSpace: 'nowrap' }}>{l.bitrixId ? `#${l.bitrixId.split(':').pop()}` : '—'}</Text></Table.Td>
+                    <Table.Td><Text size="xs" c="dimmed" truncate maw={120}>{l.agentLabel ?? '—'}</Text></Table.Td>
+                    <Table.Td>
+                      {l.status === 'queued' ? <Badge size="xs" color="blue">Na fila</Badge> : l.paused ? <Badge size="xs" color="gray">Parado</Badge> : <Badge size="xs" color="yellow" variant="light">Aguardando</Badge>}
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        </Accordion.Panel>
+      </Accordion.Item>
+    </Accordion>
+  )
+}
+
 export function RunningPanel() {
   const { data: running = [] } = useDashboard((d) => d.running)
+  const { data: queue = [] } = useDashboard((d) => d.queue)
+  const stop = useStopDispatch()
   const { data: allTotal = running.length } = useDashboard((d) => d.runningTotal)
   const { data: bitrixTotal = allTotal } = useDashboard((d) => d.runningBitrixTotal)
   const selected = useUi((s) => s.selectedConversationId)
@@ -230,6 +306,11 @@ export function RunningPanel() {
       count={searching ? list.length : total}
       right={
         <Group gap={6} wrap="nowrap">
+        {queue.some((l) => !l.paused) && (
+          <Button size="xs" h={30} px={12} color="red" variant="light" leftSection={<IconPlayerStop size={14} />} onClick={() => stop()} style={{ flex: 'none' }}>
+            Parar disparos
+          </Button>
+        )}
         <Tooltip label={onlyBitrix ? 'Filtro ligado: só prospecções e contatos com card no Bitrix. Clique para ver todas.' : 'Esconde as conversas importadas do WhatsApp que não têm card no Bitrix'} openDelay={300} multiline w={260}>
           <Button
             size="xs"
@@ -258,6 +339,7 @@ export function RunningPanel() {
         </Group>
       }
     >
+      {!searching && queue.length > 0 && <QueueAccordion queue={queue} />}
       {list.length ? (
         <>
           <InstanceAccordion list={list} selected={selected} forceOpen={searching} />
@@ -267,7 +349,7 @@ export function RunningPanel() {
             </Text>
           )}
         </>
-      ) : remote ? (
+      ) : queue.length > 0 && !searching ? null : remote ? (
         <Empty>{pending ? 'Buscando…' : searching ? 'Nenhuma conversa encontrada para essa busca.' : 'Nenhuma prospecção do Bitrix em andamento. Desligue o filtro para ver as demais conversas.'}</Empty>
       ) : (
         <Empty>Nenhuma conversa em andamento. Cadastre leads e conecte um número para iniciar a prospecção.</Empty>

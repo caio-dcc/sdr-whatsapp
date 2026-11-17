@@ -1,14 +1,15 @@
 import { tool, type StructuredToolInterface } from '@langchain/core/tools'
 import { z } from 'zod'
 import type { ConvStage, Instance, Lead, Message, Outcome, OutcomeKind } from '@shared/types'
-import { addMeeting, bitrixSettings, convRaw, destinationForLead, getConversation, getLead, listMessages, logEvent, meetingForConversation, operationSettings, patchConversation, patchLead, patchMeeting, sellers } from '../repo'
+import { addMeeting, bitrixSettings, getAgent, convRaw, destinationForLead, getConversation, getLead, listMessages, logEvent, meetingForConversation, operationSettings, patchConversation, patchLead, patchMeeting, sellers } from '../repo'
 import { bitrixConfigured, createSuccessItem, notifyUser } from '../bitrix'
 import { amountsIn, createPaymentLink, fmtBRL, paymentConfigured } from '../payments'
 import { cardOf, manualOf } from './prompt'
 import { availableSlots, brParts, brTs, fmtBr, pickSeller } from '../flows/schedule'
 import { clip, findCpfs, fold, validCpf } from '../util'
 import { formatLegal, searchProcessesByCpf } from './legal'
-import { classifyReply } from '../flows/classify'
+import { classifyReply, contextOf } from '../flows/classify'
+import { hasLlm } from './llm'
 
 /*
  * Ferramentas do SDR (LangChain). Efeitos que dependem de a mensagem final sair antes (encerrar conversa, passar
@@ -76,6 +77,11 @@ async function clientConfirmedClosing(io: ToolIO, since: number): Promise<boolea
   const replies = io.messages(20).filter((m) => m.direction === 'in' && m.author === 'lead' && m.ts > since)
   const last = replies[replies.length - 1]
   if (!last) return false
+  // com IA: ela julga o "sim" pelo contexto ("sim, mas quero entender antes" ou um "sim" a outra pergunta não fecha contrato)
+  if (hasLlm()) {
+    const ctx = io.messages(12).filter((m) => m.author !== 'system').map((m) => ({ who: m.direction === 'in' ? ('lead' as const) : ('agent' as const), text: m.text }))
+    return (await classifyReply(last.text, 'closing', contextOf(ctx))) === 'yes'
+  }
   const t = ` ${fold(last.text).replace(/[^a-z0-9]+/g, ' ').trim()} `
   if (/ (nao|nunca|nem|depois|talvez|pensar|vou ver) /.test(t)) return false
   if (/ (sim|quero|pode|vamos|bora|fechado|fechou|combinado|aceito|confirmo|tenho certeza|com certeza|claro) /.test(t)) return true
@@ -86,11 +92,13 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
   const io = ctx.io ?? dbIO(ctx)
   const lead = () => io.lead()
   const op = operationSettings()
+  // vendedores escolhidos no agente (vazio = todos)
+  const mySellers = getAgent(ctx.instance.agentId)?.sellerIds ?? []
 
   return [
     tool(
       async () => {
-        const { slots, sellerCount } = availableSlots(5, 10)
+        const { slots, sellerCount } = availableSlots(5, 10, Date.now(), mySellers)
         if (!sellerCount) return `Ainda não há agenda de vendedores cadastrada. Combine direto com o cliente um dia e horário (dias úteis, entre ${op.meetingHours.start} e ${op.meetingHours.end}, Brasília) e, assim que ele aceitar um horário, chame agendar_reuniao com esse horário: a equipe define o advogado depois. Não invente horários além desse intervalo.`
         if (!slots.length) return 'Sem horários livres nos próximos dias. Diga que um especialista entrará em contato e use chamar_atendente_humano.'
         return `Horários livres (Brasília), reuniões de ${op.meetingMinutes} min:\n${slots.map((s) => `- ${fmtBr(s.startTs)}  [inicio=${new Date(s.startTs - 3 * 3600_000).toISOString().slice(0, 16)}]`).join('\n')}\nOfereça 2 ou 3 opções ao cliente.`
@@ -107,7 +115,7 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
         const p = brParts(startTs)
         const noTeam = sellers().length === 0
         if (noTeam && (startTs < Date.now() + 30 * 60_000 || !op.meetingHours.days.includes(p.dow) || p.hm < op.meetingHours.start || p.hm >= op.meetingHours.end)) return `Não foi possível agendar: horário passado ou fora do atendimento (${op.meetingHours.start}–${op.meetingHours.end}, dias úteis). Combine outro horário com o cliente e chame agendar_reuniao de novo.`
-        const r = noTeam ? ({ ok: true, seller: null, endTs: startTs + op.meetingMinutes * 60_000 } as const) : pickSeller(startTs, a.advogado)
+        const r = noTeam ? ({ ok: true, seller: null, endTs: startTs + op.meetingMinutes * 60_000 } as const) : pickSeller(startTs, a.advogado, mySellers)
         if (!r.ok) return `Não foi possível agendar: ${r.reason} Chame horarios_disponiveis e ofereça outro horário.`
         const l = lead()
         io.scheduleMeeting({
@@ -211,7 +219,7 @@ export function buildTools(ctx: ToolCtx): StructuredToolInterface[] {
       },
       {
         name: 'registrar_desfecho_negativo',
-        description: 'Use quando o cliente recusar, perder o interesse ou der qualquer resposta claramente negativa. Encerra a conversa sem enviar nada mais.',
+        description: 'Use SÓ quando o cliente recusar de forma firme e informada (já entendeu quem somos e por que o procurei) ou pedir para parar. NÃO use para dúvida, confusão (“não entendi”, “que Karen?”), pedido para falar depois ou objeção: nesses casos responda. Encerra a conversa sem enviar nada mais.',
         schema: z.object({ motivo: z.string().describe('Motivo em uma frase') }),
       },
     ),

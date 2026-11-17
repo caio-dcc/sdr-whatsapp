@@ -1,13 +1,19 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, Card, Group, Modal, Pagination, Progress, SegmentedControl, Select, Stack, Table, Text, TextInput, Title } from '@mantine/core'
-import { IconBrain, IconChartBar, IconFlask, IconIdBadge2, IconPencil, IconPlus, IconSearch, IconSend, IconX } from '@tabler/icons-react'
+import { ActionIcon, Alert, Badge, Button, Card, Group, Modal, Pagination, Progress, SegmentedControl, Select, Stack, Table, Text, TextInput, Title, Tooltip } from '@mantine/core'
+import { modals } from '@mantine/modals'
+import { notifications } from '@mantine/notifications'
+import { useQueryClient } from '@tanstack/react-query'
+import { IconBrain, IconBrandWhatsapp, IconChartBar, IconFlask, IconIdBadge2, IconPencil, IconPlus, IconSearch, IconSend, IconTrash, IconX } from '@tabler/icons-react'
+import { api } from '@/lib/api'
+import { AddInstanceModal } from '@/components/dashboard/AddInstanceModal'
+import { NewAgentWizard } from './NewAgentWizard'
 import type { AgentRow } from '@shared/types'
 import { humanSeconds } from '@shared/score'
 import { Loading } from '@/components/Loading'
 import { AgentDrawer } from '@/components/dashboard/AgentDrawer'
-import { useAgentsOverview, useDossier, useMe } from '@/lib/queries'
+import { qk, useAgentsOverview, useDossier, useMe } from '@/lib/queries'
 import { BehaviorTab } from './BehaviorTab'
 import { DossierTab } from './DossierTab'
 import { PerformanceTab } from './PerformanceTab'
@@ -50,6 +56,38 @@ export function AgentsView() {
   const [open, setOpen] = useState<{ id: string; view: View } | null>(null)
   const [editing, setEditing] = useState<string | null | undefined>(undefined) // undefined = fechado · null = novo agente
   const canEdit = !!me && (me.admin || me.canUploadDocs)
+  const admin = !!me?.admin
+  const [creating, setCreating] = useState(false)
+  const [connectFor, setConnectFor] = useState<string | null>(null) // agente que vai ganhar um número
+  const qc = useQueryClient()
+  const remove = (r: AgentRow) =>
+    modals.openConfirmModal({
+      title: 'Excluir agente',
+      children: (
+        <Stack gap="xs">
+          <Text size="sm">
+            Excluir o agente <b>{r.label}</b> e seus documentos de treinamento? Leads e webhooks ligados a ele passam a “qualquer agente”. Os disparos pendentes dele saem da fila. Não dá para desfazer.
+          </Text>
+          {r.numbers.total > 0 && (
+            <Alert color="red" py={6}>
+              Exclusão em cascata: os <b>{r.numbers.total} número(s)</b> deste agente também serão desconectados e excluídos. As conversas já feitas continuam no histórico.
+            </Alert>
+          )}
+        </Stack>
+      ),
+      labels: { confirm: r.numbers.total ? 'Excluir agente e números' : 'Excluir', cancel: 'Cancelar' },
+      confirmProps: { color: 'red' },
+      onConfirm: async () => {
+        try {
+          await api(`/agents/${r.id}?cascade=1`, { method: 'DELETE' })
+          await qc.invalidateQueries({ queryKey: qk.dashboard })
+          await Promise.all([qc.invalidateQueries({ queryKey: ['agents-overview'] }), qc.invalidateQueries({ queryKey: qk.agents })])
+          notifications.show({ color: 'teal', message: `Agente “${r.label}” excluído.` })
+        } catch (e) {
+          notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
+        }
+      },
+    })
 
   const companies = useMemo(() => [...new Set(rows.map((r) => r.company.trim()).filter(Boolean))].sort(), [rows])
   const filtered = useMemo(() => {
@@ -89,8 +127,8 @@ export function AgentsView() {
               Clique em um agente (ou em qualquer coluna) para ver o desempenho, o dossiê, o comportamento, a fila de disparos e o playground.
             </Text>
           </div>
-          {canEdit && (
-            <Button data-tour="agents-edit" leftSection={<IconPlus size={14} />} variant="light" onClick={() => setEditing(null)}>
+          {admin && (
+            <Button data-tour="agents-edit" leftSection={<IconPlus size={14} />} variant="light" onClick={() => setCreating(true)}>
               Novo agente
             </Button>
           )}
@@ -143,6 +181,7 @@ export function AgentsView() {
                     <Table.Th>Reuniões</Table.Th>
                     <Table.Th>Tom do cliente</Table.Th>
                     <Table.Th>Demora</Table.Th>
+                    {admin && <Table.Th w={140} />}
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
@@ -183,6 +222,20 @@ export function AgentsView() {
                         <Table.Td {...cell(r, 'desempenho')}>{s.meetings}</Table.Td>
                         <Table.Td {...cell(r, 'desempenho')}>{tone == null ? '—' : `${tone}/10`}</Table.Td>
                         <Table.Td {...cell(r, 'desempenho')}>{s.avgReplySeconds == null ? '—' : humanSeconds(s.avgReplySeconds)}</Table.Td>
+                        {admin && (
+                          <Table.Td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
+                            <Tooltip label="Criar uma conexão de WhatsApp para este agente e vincular pelo QR code">
+                              <Button size="compact-xs" variant="light" color="teal" mr={6} leftSection={<IconBrandWhatsapp size={14} />} onClick={() => setConnectFor(r.id)}>
+                                Conectar
+                              </Button>
+                            </Tooltip>
+                            <Tooltip label={r.numbers.total ? 'Excluir agente e seus números (cascata)' : 'Excluir agente'}>
+                              <ActionIcon variant="subtle" color="red" aria-label="Excluir agente" onClick={() => remove(r)}>
+                                <IconTrash size={16} />
+                              </ActionIcon>
+                            </Tooltip>
+                          </Table.Td>
+                        )}
                       </Table.Tr>
                     )
                   })}
@@ -208,6 +261,8 @@ export function AgentsView() {
 
       <AgentModal target={open} onClose={() => setOpen(null)} onEdit={(id) => setEditing(id)} canEdit={canEdit} canTest={!!me && (me.admin || me.canTakeover)} />
       <AgentDrawer open={editing !== undefined} initialAgentId={editing ?? null} onClose={() => setEditing(undefined)} />
+      <AddInstanceModal opened={!!connectFor} agentId={connectFor ?? undefined} onClose={() => setConnectFor(null)} />
+      <NewAgentWizard opened={creating} onClose={() => setCreating(false)} onCreated={(a) => setEditing(a.id)} />
     </div>
   )
 }

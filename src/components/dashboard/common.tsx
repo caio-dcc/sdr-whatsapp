@@ -11,7 +11,7 @@ export function PanelShell({ title, icon, right, children, count, tour }: { titl
   const hidePanel = useUi((s) => s.hidePanel)
   return (
     <section data-tour={tour} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-md border border-[var(--mantine-color-dark-4)] bg-[var(--mantine-color-dark-7)]">
-      <header className="flex min-h-10 flex-none items-center justify-between gap-2 border-b border-[var(--mantine-color-dark-5)] px-3 py-[5px]">
+      <header className="flex min-h-[60px] flex-none items-center justify-between gap-2 border-b border-[var(--mantine-color-dark-5)] px-3 py-[15px]">
         <Group gap={8} wrap="nowrap" miw={0}>
           <span className="flex text-[var(--mantine-color-dimmed)]">{icon}</span>
           <Text fw={600} size="sm" truncate>

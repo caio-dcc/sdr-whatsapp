@@ -1,5 +1,4 @@
 import type { Metadata, Viewport } from 'next'
-import { ColorSchemeScript } from '@mantine/core'
 import { Providers } from '@/components/Providers'
 import './globals.css'
 
@@ -11,10 +10,8 @@ export const viewport: Viewport = { themeColor: '#0E1116' }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="pt-BR" suppressHydrationWarning>
-      <head>
-        <ColorSchemeScript forceColorScheme="dark" />
-      </head>
+    // tema sempre escuro: o atributo fixo no <html> substitui o ColorSchemeScript (que gera o aviso de <script> do React 19)
+    <html lang="pt-BR" data-mantine-color-scheme="dark" suppressHydrationWarning>
       <body>
         <Providers>{children}</Providers>
       </body>
