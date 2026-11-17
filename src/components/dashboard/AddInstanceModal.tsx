@@ -1,0 +1,53 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { Button, Modal, Stack, Text, TextInput } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
+import { useQueryClient } from '@tanstack/react-query'
+import type { Instance } from '@shared/types'
+import { OptionPicker } from '@/components/OptionPicker'
+import { api } from '@/lib/api'
+import { qk, useAgents } from '@/lib/queries'
+import { QrModal } from './QrModal'
+
+/** "Nova conexão de WhatsApp": nome + agente; ao criar, abre o QR code. Usado no quadrante de Conexões e na sidebar da direita. */
+export function AddInstanceModal({ opened, onClose }: { opened: boolean; onClose: () => void }) {
+  const qc = useQueryClient()
+  const { data: agents = [] } = useAgents()
+  const [agent, setAgent] = useState<string | null>(null)
+  const [label, setLabel] = useState('')
+  const [qrId, setQrId] = useState<string | null>(null)
+  useEffect(() => {
+    if (opened) setAgent((a) => a ?? agents[0]?.id ?? null)
+  }, [opened, agents])
+
+  const create = async () => {
+    try {
+      const inst = await api<Instance>('/instances', { body: { label, agentId: agent ?? agents[0]?.id } })
+      await qc.invalidateQueries({ queryKey: qk.dashboard })
+      onClose()
+      setLabel('')
+      setQrId(inst.id)
+    } catch (e) {
+      notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  return (
+    <>
+      <Modal opened={opened} onClose={onClose} title="Nova conexão de WhatsApp" centered size="sm">
+        <Stack>
+          <TextInput label="Nome da conexão" placeholder="Ex.: Comercial 01" value={label} onChange={(e) => setLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && label.trim() && create()} />
+          <OptionPicker forceSelect label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agents.map((a) => ({ value: a.id, label: a.label }))} value={agent} onChange={setAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
+          <Text size="xs" c="dimmed">
+            Depois de criar, vincule o número pelo QR code (WhatsApp → Aparelhos conectados) ou por código de pareamento.
+          </Text>
+          <Button onClick={create} disabled={!label.trim() || !(agent ?? agents[0]?.id)}>
+            Criar e vincular
+          </Button>
+        </Stack>
+      </Modal>
+      <QrModal instanceId={qrId} onClose={() => setQrId(null)} />
+    </>
+  )
+}

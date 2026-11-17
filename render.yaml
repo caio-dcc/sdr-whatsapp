@@ -1,0 +1,51 @@
+# Render Blueprint: New + → Blueprint → aponte para este repositório. Cria os dois serviços já com as variáveis.
+# Os itens "sync: false" são segredos/endereços: o Render pede o valor na criação (só uma vez).
+services:
+  # Servidor Node: WhatsApp (Baileys), IA, API /api, webhook /webhook e WebSocket /ws. Precisa de disco (banco SQLite + sessões).
+  - type: web
+    name: operacao-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    dockerCommand: npm run start:server
+    plan: starter # disco persistente exige plano pago; no free as sessões do WhatsApp se perdem a cada deploy
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: operacao-data
+      mountPath: /data
+      sizeGB: 2
+    envVars:
+      - { key: PORT, value: "4120" }
+      - { key: SERVER_PORT, value: "4120" }
+      - { key: HOST, value: 0.0.0.0 }
+      - { key: DATA_DIR, value: /data }
+      - { key: TZ, value: America/Sao_Paulo }
+      # endereço público do painel (o do serviço operacao-web, ou domínio próprio) — vira o link do webhook em Configurações
+      - { key: PUBLIC_URL, sync: false }
+      - { key: ALLOWED_ORIGINS, sync: false }
+      # ao menos uma chave de IA (também dá para cadastrar pelo painel)
+      - { key: OPENAI_API_KEY, sync: false }
+      - { key: ANTHROPIC_API_KEY, sync: false }
+      - { key: GEMINI_API_KEY, sync: false }
+      # opcionais
+      - { key: DATAJUD_API_KEY, sync: false }
+      - { key: CPF_LOOKUP_URL, sync: false }
+      - { key: CPF_LOOKUP_TOKEN, sync: false }
+      - { key: ADMIN_KEY, generateValue: true }
+
+  # Painel (Next.js): repassa /api e /webhook para o servidor pela rede privada do Render.
+  - type: web
+    name: operacao-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    dockerCommand: npx next start -p 3200
+    plan: starter
+    autoDeploy: true
+    envVars:
+      - { key: PORT, value: "3200" }
+      - { key: HOST, value: 0.0.0.0 }
+      # rede privada: não passa pela internet
+      - key: SERVER_URL
+        fromService: { type: web, name: operacao-server, property: hostport }
+      # gravada no JavaScript do navegador no BUILD: o WebSocket vai direto ao servidor (ex.: wss://operacao-server.onrender.com/ws)
+      - { key: NEXT_PUBLIC_WS_URL, sync: false }

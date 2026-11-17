@@ -33,7 +33,7 @@ const Block = ({ children }: { children: string }) => (
   </Text>
 )
 
-function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
+export function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="rounded-md border border-[var(--mantine-color-dark-5)] px-3 py-2">
       <Text size="xs" c="dimmed">
@@ -52,7 +52,7 @@ function Tile({ label, value, hint }: { label: string; value: string; hint?: str
 }
 
 /** média 0–10 da triagem como barra (tom de voz do cliente: alto = cordial) */
-function Trait({ label, value, goodHigh, hint }: { label: string; value: number | null; goodHigh: boolean; hint: string }) {
+export function Trait({ label, value, goodHigh, hint }: { label: string; value: number | null; goodHigh: boolean; hint: string }) {
   const bad = value == null ? 0 : goodHigh ? 10 - value : value
   return (
     <div title={hint}>

@@ -1,7 +1,8 @@
 'use client'
 
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
-import type { Agent, AgentDossier, AgentQueue, AgentHookLink, AllSettings, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
+import type { Agent, AgentDossier, AgentRow, AgentQueue, AgentHookLink, AllSettings, SetupStatus, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
+import type { JudgmentSettings } from '@shared/judgment'
 import { api, ApiError } from './api'
 
 export const qk = {
@@ -56,6 +57,14 @@ export const useDossier = (agentId: string | null) =>
 /** fila de disparos do agente (acompanhamento); atualiza a cada 10 s */
 export const useAgentQueue = (agentId: string | null, enabled = true) =>
   useQuery({ queryKey: ['agent-queue', agentId], queryFn: () => api<AgentQueue>(`/agents/${agentId}/queue`), enabled: !!agentId && enabled, staleTime: 3000, refetchInterval: 10_000 })
+
+/** tabela de agentes (resumo de números, treinamento e desempenho) */
+export const useAgentsOverview = () => useQuery({ queryKey: ['agents-overview'], queryFn: () => api<AgentRow[]>('/agents/overview'), staleTime: 15_000, refetchInterval: 60_000 })
+
+/** Controle de Julgamento (critérios de avaliação do lead) */
+export const useJudgment = () => useQuery({ queryKey: ['judgment'], queryFn: () => api<JudgmentSettings>('/judgment'), staleTime: 60_000 })
+
+export const useSetupStatus = (enabled = true) => useQuery({ queryKey: ['setup-status'], queryFn: () => api<SetupStatus>('/setup/status'), enabled, staleTime: 5_000 })
 
 export const useAgents = () => useQuery({ queryKey: qk.agents, queryFn: () => api<Agent[]>('/agents'), staleTime: 30_000 })
 

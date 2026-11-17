@@ -9,11 +9,12 @@ import { useUi } from '@/lib/store'
 import { ChatPanel } from './ChatPanel'
 import { FinishedPanel, RunningPanel } from './ConversationLists'
 import { InstancesPanel } from './InstancesPanel'
+import { DispatchPanel } from '../dispatch/DispatchPanel'
 
 /*
- * Quatro quadrantes redimensionáveis (arraste as alças; os tamanhos ficam salvos):
- *   ┌ Conexões de WhatsApp ┬ Conversas concluídas ┐
- *   └ Conversas rodando    ┴ Conversa ativa       ┘
+ * Cinco quadrantes redimensionáveis (arraste as alças; os tamanhos ficam salvos):
+ *   ┌ Conexões de WhatsApp ┬ Conversas concluídas ┐ Lista de
+ *   └ Conversas rodando    ┴ Conversa ativa       ┘ disparos (coluna inteira)
  * Cada quadrante pode ser fechado (X) e reaberto pela sidebar da direita; os demais ocupam o espaço.
  */
 interface Cell {
@@ -49,20 +50,26 @@ function Quadrants() {
   const hidden = useUi((s) => s.hiddenPanels)
   const open = (id: string) => !hidden.includes(id)
 
+  // as duas linhas dividem as colunas na mesma posição (50/50), então as alças verticais ficam alinhadas
   const topCells: Cell[] = [
     { id: 'connections', size: '50%', min: '22%', node: <InstancesPanel /> },
     { id: 'finished', size: '50%', min: '22%', node: <FinishedPanel /> },
   ].filter((c) => open(c.id))
   const bottomCells: Cell[] = [
-    { id: 'running', size: '42%', min: '22%', node: <RunningPanel /> },
-    { id: 'chat', size: '58%', min: '26%', node: <ChatPanel /> },
+    { id: 'running', size: '50%', min: '22%', node: <RunningPanel /> },
+    { id: 'chat', size: '50%', min: '26%', node: <ChatPanel /> },
   ].filter((c) => open(c.id))
 
   const rows: Cell[] = []
   if (topCells.length) rows.push({ id: 'top', size: '46%', min: '18%', node: <Strip id="op-top" orientation="horizontal" cells={topCells} /> })
   if (bottomCells.length) rows.push({ id: 'bottom', size: '54%', min: '22%', node: <Strip id="op-bottom" orientation="horizontal" cells={bottomCells} /> })
 
-  if (!rows.length) {
+  // a lista de disparos ocupa a coluna da direita inteira, ao lado das duas linhas
+  const cols: Cell[] = []
+  if (rows.length) cols.push({ id: 'main', size: '68%', min: '40%', node: <Strip id="op-rows" orientation="vertical" cells={rows} /> })
+  if (open('dispatch')) cols.push({ id: 'dispatch', size: '32%', min: '20%', node: <DispatchPanel /> })
+
+  if (!cols.length) {
     return (
       <div className="flex h-full items-center justify-center p-4">
         <Text size="sm" c="dimmed" ta="center">
@@ -73,7 +80,7 @@ function Quadrants() {
   }
   return (
     <div className="h-full w-full p-2">
-      <Strip id="op-rows" orientation="vertical" cells={rows} />
+      <Strip id="op-cols" orientation="horizontal" cells={cols} />
     </div>
   )
 }

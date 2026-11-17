@@ -614,6 +614,20 @@ export interface AgentStats {
   recent: { id: string; leadName: string | null; outcome: Outcome | null; outcomeKind: OutcomeKind | null; mode: ConvMode; lastMessageAt: number; preview: string }[]
 }
 
+/** uma linha da tabela de agentes (rota /agentes): identidade + resumo de números, treinamento e desempenho */
+export interface AgentRow {
+  id: string
+  label: string
+  name: string
+  company: string
+  tts: boolean
+  createdAt: number
+  numbers: { total: number; connected: number }
+  docs: number
+  hooks: number
+  stats: Pick<AgentStats, 'conversations' | 'active' | 'success' | 'failed' | 'successRate' | 'replyRate' | 'meetings' | 'handoffs' | 'avgHostility' | 'avgUnderstanding' | 'avgReplySeconds'>
+}
+
 /** o comportamento do agente, lido das MESMAS constantes que montam o prompt (o que a tela mostra é o que a IA recebe) */
 export interface AgentBehavior {
   rules: { id: string; title: string; items: string[] }[]
@@ -727,3 +741,23 @@ export type RealtimeMsg =
   | { type: 'meeting' }
   | { type: 'collaborator' }
   | { type: 'settings' }
+
+/** assistente de primeira configuração */
+export interface SetupEnvVar {
+  key: string
+  label: string
+  required: boolean
+  /** onde está definida: no .env do servidor, no painel (Configurações) ou em lugar nenhum */
+  source: 'env' | 'painel' | null
+  hint: string
+  /** valor atual, só para os que não são segredo (ex.: PUBLIC_URL) */
+  value?: string
+}
+export interface SetupStatus {
+  /** o assistente foi concluído/dispensado pela equipe */
+  done: boolean
+  /** o mínimo para um agente funcionar: IA, agente e número conectado */
+  essentialReady: boolean
+  env: SetupEnvVar[]
+  steps: { id: 'env' | 'ai' | 'bitrix' | 'agent' | 'docs' | 'number' | 'hook' | 'operation' | 'judgment'; ok: boolean; detail: string }[]
+}

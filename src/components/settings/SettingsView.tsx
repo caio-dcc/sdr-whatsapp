@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, Input, MultiSelect, NumberInput, PasswordInput, SegmentedControl, Stack, Switch, Table, Text, TextInput, Textarea, Title } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
 import { notifications } from '@mantine/notifications'
-import { IconCash, IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
+import { IconCash, IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconGavel, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CHAT_MODELS, PROVIDERS, type BitrixPipeline, type BitrixSettings, type PaymentSettings, type BitrixUser, type LegalSettings, type OperationSettings, type Provider } from '@shared/types'
 import { api } from '@/lib/api'
@@ -12,6 +12,8 @@ import { Loading } from '@/components/Loading'
 import { dm, phoneFmt } from '@/lib/format'
 import { qk, useMe, useSettings } from '@/lib/queries'
 import { BitrixTab } from './BitrixTab'
+import { JudgmentTab } from './JudgmentTab'
+import { useUi } from '@/lib/store'
 import { Section, fail, ok } from './shared'
 
 
@@ -91,7 +93,7 @@ function OperationTab({ initial }: { initial: OperationSettings }) {
 
 /* ------------------------------ IA ------------------------------ */
 
-function LlmTab() {
+export function LlmTab() {
   const { data: all } = useSettings()
   const qc = useQueryClient()
   const [provider, setProvider] = useState<Provider>('openai')
@@ -355,7 +357,12 @@ export function SettingsView() {
   return (
     <div className="scroll-thin h-full overflow-auto p-4">
       <Stack maw={980} mx="auto" gap="md">
-        <Title order={3}>Configurações</Title>
+        <Group justify="space-between">
+          <Title order={3}>Configurações</Title>
+          <Button variant="light" size="compact-sm" onClick={() => useUi.getState().setSetupOpen(true)}>
+            Assistente de configuração
+          </Button>
+        </Group>
         {isLoading && <Loading />}
         {error && <Alert color="red">{(error as Error).message}</Alert>}
         {all && (
@@ -369,6 +376,7 @@ export function SettingsView() {
                 { value: 'bitrix', label: <span data-tour="tab-bitrix" className="inline-flex items-center justify-center gap-2 px-2"><IconBuildingBank size={16} />Bitrix24</span> },
                 { value: 'leads', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconUsersGroup size={16} />Leads</span> },
                 { value: 'operacao', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconClockHour4 size={16} />Operação</span> },
+                { value: 'julgamento', label: <span data-tour="tab-julgamento" className="inline-flex items-center justify-center gap-2 px-2"><IconGavel size={16} />Controle de Julgamento</span> },
                 { value: 'ia', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconRobot size={16} />Modelos de IA</span> },
                 { value: 'pagamento', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconCash size={16} />Pagamento</span> },
                 { value: 'juridico', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconScale size={16} />Consulta jurídica</span> },
@@ -377,6 +385,7 @@ export function SettingsView() {
             {tab === 'bitrix' && <BitrixTab initial={all.bitrix} hooks={all.hooks} />}
             {tab === 'leads' && <LeadsTab webhook={all.leadWebhookUrl} />}
             {tab === 'operacao' && <OperationTab initial={all.operation} />}
+            {tab === 'julgamento' && <JudgmentTab />}
             {tab === 'ia' && <LlmTab />}
             {tab === 'pagamento' && <PaymentTab initial={all.payment} />}
             {tab === 'juridico' && <LegalTab initial={all.legal} hasToken={!!all.legal.cpfLookupHasToken} />}

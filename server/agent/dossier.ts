@@ -1,6 +1,6 @@
-import { MANUAL_KINDS, MANUAL_TONES, OUTCOME_KIND_LABEL, TRIAGE_LABEL, type AgentBehavior, type AgentDossier, type AgentStats, type ConvMode, type Outcome, type OutcomeKind, type Triage } from '@shared/types'
+import { MANUAL_KINDS, MANUAL_TONES, OUTCOME_KIND_LABEL, TRIAGE_LABEL, type AgentBehavior, type AgentDossier, type AgentRow, type AgentStats, type ConvMode, type Outcome, type OutcomeKind, type Triage } from '@shared/types'
 import { all, get } from '../db'
-import { getAgent, hooksOfAgent, listDocs, listInstances, llmSettings, operationSettings } from '../repo'
+import { getAgent, hooksOfAgent, listAgents, listDocs, listInstances, llmSettings, operationSettings } from '../repo'
 import { apiKeyFor, fallbackProviders } from './llm'
 import { goalFor, identityRules, RULES, ROLE_BY_KIND, styleRules, TONE_STYLE } from './prompt'
 import { buildTools } from './tools'
@@ -121,4 +121,25 @@ export function buildDossier(agentId: string): AgentDossier | undefined {
     stats: statsOf(agentId),
     behavior: behaviorOf(agent.name, agent.company),
   }
+}
+
+/** tabela da rota /agentes: um resumo leve por agente (o dossiê completo só é montado ao abrir o modal) */
+export function buildAgentsOverview(): AgentRow[] {
+  const instances = listInstances()
+  return listAgents().map((a) => {
+    const mine = instances.filter((i) => i.agentId === a.id)
+    const s = statsOf(a.id)
+    return {
+      id: a.id,
+      label: a.label,
+      name: a.name,
+      company: a.company,
+      tts: a.tts,
+      createdAt: a.createdAt,
+      numbers: { total: mine.length, connected: mine.filter((i) => i.status === 'open').length },
+      docs: a.docCounts.reduce((x, y) => x + y, 0),
+      hooks: hooksOfAgent(a.id).filter((h) => h.enabled && h.instanceIds.length).length,
+      stats: { conversations: s.conversations, active: s.active, success: s.success, failed: s.failed, successRate: s.successRate, replyRate: s.replyRate, meetings: s.meetings, handoffs: s.handoffs, avgHostility: s.avgHostility, avgUnderstanding: s.avgUnderstanding, avgReplySeconds: s.avgReplySeconds },
+    }
+  })
 }

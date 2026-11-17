@@ -1,7 +1,7 @@
 import type { Message, Triage } from '@shared/types'
 import { z } from 'zod'
 import { complete, completeStructured, hasLlm } from '../agent/llm'
-import { getConversation, listMessages, logEvent, meetingForConversation, patchConversation } from '../repo'
+import { getConversation, judgmentSettings, listMessages, logEvent, meetingForConversation, patchConversation } from '../repo'
 import { clip, errMsg, fold } from '../util'
 
 /*
@@ -99,14 +99,18 @@ const TRIAGE_SCHEMA = z.object({
   triagem: z.enum(['agendou', 'recusou', 'interessado', 'indefinido']),
 })
 
-const SYSTEM = `Você avalia uma conversa de prospecção por WhatsApp entre um SDR (IA) e um cliente. Responda SOMENTE um JSON, sem texto extra:
+/** prompt da triagem: o formato é fixo; a orientação de cada traço vem do Controle de Julgamento */
+function systemPrompt(): string {
+  const j = judgmentSettings()
+  return `Você avalia uma conversa de prospecção por WhatsApp entre um SDR (IA) e um cliente. Responda SOMENTE um JSON, sem texto extra:
 {"hostilidade": 0-10, "recepcao": 0-10, "temperatura": 0-10, "entendimento": 0-10, "triagem": "agendou" | "recusou" | "interessado" | "indefinido"}
-- hostilidade (tom de voz do cliente): 0 = cordial, 5 = seco/irritado, 7-10 = agressivo/ofensivo. QUALQUER xingamento, grosseria ("não enche meu saco"), deboche ou ameaça de denunciar/bloquear vale no mínimo 7, mesmo que a mensagem seja curta ou também diga "não".
-- recepcao (boa recepção): 0 = recebeu mal, ignorou ou cortou a conversa; 5 = neutro; 10 = recebeu bem, cumprimentou e abriu espaço para conversar.
-- temperatura: 0 = frio total (xingou, mandou parar/"não enche", recusou); 3 = pouco interesse; 5 = morno/neutro; 8 = demonstra interesse; 10 = quente ("estou interessado", pergunta valores, quer agendar/fechar).
-- entendimento (compreensão da explicação do bot): 0 = não entendeu o assunto/quem somos; 10 = entendeu bem e fala com propriedade do tema.
-- triagem: "agendou" se combinou reunião/horário; "recusou" se disse que não quer, pediu para parar ou perdeu o interesse; "interessado" se demonstra interesse mas ainda não agendou; "indefinido" nos demais casos.
+- hostilidade: ${j.ai.hostility}
+- recepcao: ${j.ai.reception}
+- temperatura: ${j.ai.temperature}
+- entendimento: ${j.ai.understanding}
+- triagem: ${j.ai.triage}
 Considere só o que o cliente realmente escreveu, incluindo o TOM (não só o conteúdo).`
+}
 
 /** avalia a conversa agora (IA se houver; senão regras) e grava; a reunião marcada/encerramento por recusa sempre valem */
 export async function assessConversation(convId: string): Promise<void> {
@@ -123,10 +127,10 @@ export async function assessConversation(convId: string): Promise<void> {
       try {
         const transcript = msgs.slice(-24).map((m) => `${m.direction === 'in' ? 'Cliente' : 'SDR'}: ${clip(m.text, 400)}`).join('\n')
         // 1º: saída estruturada (LangChain + zod); 2º: JSON em texto, como antes
-        const st = await completeStructured(TRIAGE_SCHEMA, SYSTEM, transcript, { maxTokens: 120 })
+        const st = await completeStructured(TRIAGE_SCHEMA, systemPrompt(), transcript, { maxTokens: 120 })
         const ai: Ai | null = st
           ? { hostility: clamp(st.hostilidade), understanding: clamp(st.entendimento), reception: clamp(st.recepcao), temperature: clamp(st.temperatura), triage: TRIAGE_WORD[st.triagem] }
-          : parseAi(await complete(SYSTEM, transcript, { maxTokens: 100 }))
+          : parseAi(await complete(systemPrompt(), transcript, { maxTokens: 100 }))
         if (ai) ({ hostility, understanding, reception, temperature, triage } = ai)
       } catch (e) {
         logEvent('triage', `Triagem por IA indisponível, usando regras: ${errMsg(e)}`, { conversationId: convId, level: 'warn' })
@@ -134,9 +138,10 @@ export async function assessConversation(convId: string): Promise<void> {
     }
     // xingamento/grosseria explícito nunca passa batido, mesmo que a IA subestime
     if (leadTexts.some(isHostileText)) {
-      hostility = Math.max(hostility, 7)
-      reception = Math.min(reception, 1)
-      temperature = 0 // xingou / mandou parar = frio total
+      const rule = judgmentSettings().insult
+      hostility = Math.max(hostility, rule.hostilityFloor)
+      reception = Math.min(reception, rule.receptionCap)
+      temperature = rule.temperature // xingou / mandou parar = frio total
     }
     // fatos objetivos mandam sobre a opinião da IA
     if (meetingForConversation(convId)) triage = 'scheduled'

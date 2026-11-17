@@ -6,7 +6,7 @@ import { COOKIE, loginAllowed, loginFailed, meOf, requireAuth, requirePerm, reso
 import * as bx from './bitrix'
 import { importCard, isBitrixEvent, leadFromBitrixEvent } from './bitrixIntake'
 import { ALLOWED_ORIGINS, PUBLIC_URL } from './config'
-import { buildDossier } from './agent/dossier'
+import { buildAgentsOverview, buildDossier } from './agent/dossier'
 import { listModels } from './agent/llm'
 import { emptyState, playgroundOpening, playgroundPrompt, playgroundReply } from './agent/sandbox'
 import { respond, sendHuman, sendHumanVoice, setMode } from './flows/converse'
@@ -18,6 +18,8 @@ import { listStageCards, startDispatch } from './dispatch'
 import { buildInsights } from './insights'
 import { paymentSettings } from './payments'
 import { readiness } from './readiness'
+import { completeSetup, setupStatus } from './setup'
+import { mergeJudgment } from '@shared/judgment'
 import { buildReport } from './reports'
 import * as repo from './repo'
 import { all } from './db'
@@ -338,6 +340,7 @@ const trainer = (req: express.Request) => {
   if (!(req.me!.admin || req.me!.canUploadDocs)) throw new HttpError(403, 'Você não tem permissão para treinar o agente.')
 }
 api.get('/agents', (_req, res) => void res.json(repo.listAgents()))
+api.get('/agents/overview', (_req, res) => void res.json(buildAgentsOverview()))
 api.post('/agents', admin, (req, res) => {
   const b = z.object({ label: z.string().min(1).max(60), name: z.string().max(60).optional(), company: z.string().max(120).optional() }).parse(req.body)
   res.json(repo.createAgent(b))
@@ -753,6 +756,32 @@ api.post('/settings/hooks/:id/test', admin, async (req, res) => {
   const can = existing ? repo.prospectable(existing.id) : ({ ok: true } as const)
   const verdict = !hook.enabled ? 'O webhook está desativado: nada seria prospectado.' : !can.ok ? `Não seria prospectado de novo: ${can.why}.` : !numbersReady ? 'Seria enfileirado, mas nenhum número do webhook está conectado com agente ligado: esperaria na fila.' : `Seria prospectado agora por um dos ${numbersReady} número(s) disponível(is).`
   res.json({ ok: hook.enabled && can.ok && numbersReady > 0, phone: out.lead.phone, name: out.lead.name, fields: out.lead.fields, verdict, numbersReady } satisfies HookTestResult)
+})
+/* Controle de Julgamento: critérios de avaliação do lead (leitura por todos, edição só do administrador) */
+api.get('/judgment', (_req, res) => void res.json(repo.judgmentSettings()))
+api.put('/settings/judgment', admin, (req, res) => {
+  const n = (min: number, max: number) => z.number().min(min).max(max)
+  const b = z
+    .object({
+      score: z.object({ meeting: n(0, 10), confirmingBase: n(0, 10), confirmingReplied: n(0, 10), engagedBase: n(0, 10), engagedPerReply: n(0, 5), engagedMax: n(0, 10), closingBase: n(0, 10), closingBonusMax: n(0, 10), unanswered1: n(0, 10), unanswered2: n(0, 10), needsHuman: n(0, 10), staleHours: n(1, 720), stalePenalty: n(0, 10) }),
+      slowness: z.array(z.tuple([n(1, 2_592_000), n(0, 10)])).min(2).max(12),
+      insult: z.object({ hostilityFloor: n(0, 10), receptionCap: n(0, 10), temperature: n(0, 10) }),
+      ai: z.object({ hostility: z.string().min(5).max(900), reception: z.string().min(5).max(900), temperature: z.string().min(5).max(900), understanding: z.string().min(5).max(900), triage: z.string().min(5).max(900) }),
+      goodLead: z.object({ minScore: n(0, 10), minTemperature: n(0, 10), maxHostility: n(0, 10) }),
+    })
+    .parse(req.body)
+  const slow = b.slowness.map((p) => [p[0], p[1]] as [number, number]).sort((x, y) => x[0] - y[0])
+  if (new Set(slow.map((p) => p[0])).size !== slow.length) throw bad('Na demora para responder, cada tempo deve ser diferente.')
+  const out = mergeJudgment({ ...b, slowness: slow })
+  repo.saveJudgment(out)
+  repo.logEvent('settings', 'Controle de Julgamento atualizado.')
+  res.json(out)
+})
+/* assistente de primeira configuração */
+api.get('/setup/status', admin, (_req, res) => void res.json(setupStatus()))
+api.post('/setup/complete', admin, (req, res) => {
+  completeSetup(z.object({ done: z.boolean().default(true) }).parse(req.body ?? {}).done)
+  res.json(setupStatus())
 })
 api.get('/readiness', admin, async (_req, res) => void res.json(await readiness()))
 api.put('/settings/operation', admin, (req, res) => {

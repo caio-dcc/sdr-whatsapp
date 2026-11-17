@@ -5,6 +5,7 @@ import { IconSparkles } from '@tabler/icons-react'
 import type { Conversation } from '@shared/types'
 import { TRIAGE_LABEL } from '@shared/types'
 import { humanSeconds, slownessOf } from '@shared/score'
+import { useJudgment } from '@/lib/queries'
 
 const TRIAGE_COLOR = { scheduled: 'brand', declined: 'red', interested: 'blue', undecided: 'gray' } as const
 
@@ -34,9 +35,11 @@ function Bar({ label, value, color, right, hint }: { label: string; value: numbe
 
 /** "barrinhas de personalidade" do lead nesta conversa + triagem da IA (agendou / não quis / interessado) */
 export function TraitBars({ conv }: { conv: Conversation }) {
+  const { data: judgment } = useJudgment()
   const t = conv.traits
   if (!t) return null
-  const slow = slownessOf(t.avgReplySeconds)
+  const good = !!judgment && conv.score >= judgment.goodLead.minScore && t.temperature >= judgment.goodLead.minTemperature && t.hostility <= judgment.goodLead.maxHostility
+  const slow = slownessOf(t.avgReplySeconds, judgment?.slowness)
   return (
     <div className="grid gap-2.5 px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
       <Group justify="space-between" gap={6} wrap="nowrap">
@@ -46,9 +49,16 @@ export function TraitBars({ conv }: { conv: Conversation }) {
             Triagem da IA
           </Text>
         </Group>
-        <Badge size="xs" color={TRIAGE_COLOR[t.triage]} variant="light">
-          {TRIAGE_LABEL[t.triage]}
-        </Badge>
+        <Group gap={4} wrap="nowrap">
+          {judgment && (
+            <Badge size="xs" variant="light" color={good ? 'teal' : 'gray'} title="Critério em Configurações → Controle de Julgamento">
+              {good ? 'Lead bom' : 'Lead fraco'}
+            </Badge>
+          )}
+          <Badge size="xs" color={TRIAGE_COLOR[t.triage]} variant="light">
+            {TRIAGE_LABEL[t.triage]}
+          </Badge>
+        </Group>
       </Group>
       <div className="grid grid-cols-1 gap-x-5 gap-y-2.5 sm:grid-cols-3 xl:grid-cols-5">
         <Bar label="Tom de voz" value={10 - t.hostility} color={tone(10 - t.hostility, true)} right={`${10 - t.hostility}/10`} hint="10 = cordial · 0 = agressivo (xingamentos, grosseria, ameaça de denunciar ou bloquear). A IA reavalia a cada resposta do lead." />

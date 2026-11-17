@@ -1,6 +1,8 @@
 import type { NextConfig } from 'next'
 
-const SERVER = process.env.SERVER_URL ?? `http://127.0.0.1:${process.env.SERVER_PORT ?? 4120}`
+// SERVER_URL pode vir sem o esquema (ex.: "operacao-server:4120" da rede privada do Render)
+const RAW_SERVER = process.env.SERVER_URL ?? `http://127.0.0.1:${process.env.SERVER_PORT ?? 4120}`
+const SERVER = /^https?:\/\//.test(RAW_SERVER) ? RAW_SERVER : `http://${RAW_SERVER}`
 
 const config: NextConfig = {
   reactStrictMode: true,

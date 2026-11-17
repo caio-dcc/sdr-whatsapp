@@ -1,4 +1,4 @@
-import type { DispatchCard, DispatchList } from '@shared/types'
+import type { DispatchCard, DispatchList, LeadStatus } from '@shared/types'
 import { call, bitrixConfigured, fieldMeta, BitrixError } from './bitrix'
 import { findPhone, importCard } from './bitrixIntake'
 import { all } from './db'
@@ -49,10 +49,10 @@ export async function listStageCards(entity: 'deal' | 'lead', pipelineId: string
   }
   // situação de cada número no sistema (ainda não disparado / na fila / contatado / respondeu…)
   const phones = [...new Set(cards.map((c) => c.phone).filter((p): p is string => !!p))]
-  const status = new Map<string, string>()
+  const status = new Map<string, LeadStatus>()
   for (let i = 0; i < phones.length; i += 400) {
     const part = phones.slice(i, i + 400)
-    for (const r of all<{ phone: string; status: string }>(`SELECT phone, status FROM leads WHERE phone IN (${part.map(() => '?').join(',')})`, ...part)) status.set(r.phone, r.status)
+    for (const r of all<{ phone: string; status: LeadStatus }>(`SELECT phone, status FROM leads WHERE phone IN (${part.map(() => '?').join(',')})`, ...part)) status.set(r.phone, r.status)
   }
   for (const c of cards) c.status = (c.phone && status.get(c.phone)) || null
   return { cards, truncated: cards.length >= MAX_CARDS, importing }

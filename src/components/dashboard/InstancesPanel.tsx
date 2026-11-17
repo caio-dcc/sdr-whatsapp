@@ -11,6 +11,7 @@ import type { Instance } from '@shared/types'
 import { api } from '@/lib/api'
 import { phoneFmt } from '@/lib/format'
 import { qk, useAgents, useDashboard, useMe } from '@/lib/queries'
+import { AddInstanceModal } from './AddInstanceModal'
 import { AgentDrawer } from './AgentDrawer'
 import { QrModal } from './QrModal'
 import { Empty, PanelShell, StatusBadge } from './common'
@@ -103,8 +104,6 @@ export function InstancesPanel() {
   const { data: me } = useMe()
   const qc = useQueryClient()
   const [adding, setAdding] = useState(false)
-  const [newAgent, setNewAgent] = useState<string | null>(null)
-  const [label, setLabel] = useState('')
   const [qrId, setQrId] = useState<string | null>(null)
   const { data: agents = [] } = useAgents()
   const agentOptions = agents.map((a) => ({ value: a.id, label: a.label }))
@@ -112,17 +111,6 @@ export function InstancesPanel() {
   const [agentId, setAgentId] = useState<string | null>(null)
   const admin = !!me?.admin
 
-  const create = async () => {
-    try {
-      const inst = await api<Instance>('/instances', { body: { label, agentId: newAgent ?? agents[0]?.id } })
-      await qc.invalidateQueries({ queryKey: qk.dashboard })
-      setAdding(false)
-      setLabel('')
-      setQrId(inst.id)
-    } catch (e) {
-      toast(e)
-    }
-  }
   const remove = (i: Instance) =>
     modals.openConfirmModal({
       title: 'Remover conexão',
@@ -156,7 +144,7 @@ export function InstancesPanel() {
               Agentes
             </Button>
             {admin && (
-              <Button data-tour="btn-add-instance" size="compact-xs" style={HEADER_BTN} leftSection={<IconPlus size={13} />} onClick={() => { setNewAgent(agents[0]?.id ?? null); setAdding(true) }}>
+              <Button data-tour="btn-add-instance" size="compact-xs" style={HEADER_BTN} leftSection={<IconPlus size={13} />} onClick={() => setAdding(true)}>
                 Adicionar
               </Button>
             )}
@@ -174,18 +162,7 @@ export function InstancesPanel() {
         )}
       </PanelShell>
 
-      <Modal opened={adding} onClose={() => setAdding(false)} title="Nova conexão de WhatsApp" centered size="sm">
-        <Stack>
-          <TextInput label="Nome da conexão" placeholder="Ex.: Comercial 01" value={label} onChange={(e) => setLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && label.trim() && create()} />
-          <OptionPicker forceSelect label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agentOptions} value={newAgent} onChange={setNewAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
-          <Text size="xs" c="dimmed">
-            Depois de criar, vincule o número pelo QR code (WhatsApp → Aparelhos conectados) ou por código de pareamento.
-          </Text>
-          <Button onClick={create} disabled={!label.trim() || !(newAgent ?? agents[0]?.id)}>
-            Criar e vincular
-          </Button>
-        </Stack>
-      </Modal>
+      <AddInstanceModal opened={adding} onClose={() => setAdding(false)} />
       <QrModal instanceId={qrId} onClose={() => setQrId(null)} />
       <AgentDrawer open={agentOpen} initialAgentId={agentId} onClose={() => setAgentOpen(false)} />
     </>

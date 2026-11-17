@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { ActionIcon, Alert, Badge, Button, Card, CopyButton, Group, MultiSelect, NumberInput, SegmentedControl, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Card, Collapse, CopyButton, Group, MultiSelect, NumberInput, SegmentedControl, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
-import { IconAdjustments, IconAlertTriangle, IconCircleCheck, IconCircleX, IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconAdjustments, IconAlertTriangle, IconCircleX, IconCheck, IconCopy, IconPlugConnected, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { BitrixDestination, BitrixPipeline, BitrixSettings, BitrixUser, HookTestResult, LeadHook, ReadinessCheck } from '@shared/types'
 import { api } from '@/lib/api'
@@ -38,7 +38,7 @@ function DestinationPicker({ value, onChange, deals, leads, loading, error }: { 
           <OptionPicker label="Etapa de entrada" data={(pipeline?.stages ?? []).map((st) => ({ value: st.id, label: st.name }))} value={value.stageId || null} onChange={(v) => onChange({ ...value, stageId: v ?? '' })} placeholder="Primeira etapa do funil" clearable searchable />
         </Group>
       )}
-      <TextInput label="Origem (SOURCE_ID)" description="Ex.: WEB, WHATSAPP, CALL…" value={value.sourceId} onChange={(e) => onChange({ ...value, sourceId: e.currentTarget.value })} w={220} />
+      <TextInput label="Origem (SOURCE_ID)" value={value.sourceId} onChange={(e) => onChange({ ...value, sourceId: e.currentTarget.value })} w={220} />
     </Stack>
   )
 }
@@ -56,7 +56,7 @@ function NumbersPicker({ value, onChange }: { value: string[]; onChange: (v: str
     <Stack gap={6}>
       <MultiSelect
         label="Números que atendem este funil e etapa"
-        description="Quando o card cai na etapa de disparo, o lead é atendido por um destes números, com o agente de cada um (configurado em Conexões de WhatsApp). Cada lead vai para o número com menos envios no dia. Vazio = qualquer número com agente ligado. Para restringir a um agente numa requisição, use ?agent=NomeOuID na URL."
+        description="Vazio = qualquer número com agente ligado."
         data={data}
         value={value.filter((id) => instances.some((i) => i.id === id))}
         onChange={onChange}
@@ -87,29 +87,28 @@ function ReadinessPanel() {
   const bad = checks.filter((c) => c.level === 'error').length
   const warn = checks.filter((c) => c.level === 'warn').length
   return (
-    <Section tour="bx-ready" title="Prontidão da prospecção automática" desc="O que precisa estar pronto para a IA prospectar sozinha quando um card cair na etapa do Bitrix. Atualiza a cada 20 s.">
+    <Section tour="bx-ready" title="Prontidão" desc="Só o que falta para a prospecção automática aparece aqui.">
       {q.isLoading && <Loading size="sm" />}
       {q.isError && <Alert color="red">{(q.error as Error).message}</Alert>}
       {checks.length > 0 && (
         <>
           <Badge size="lg" color={bad ? 'red' : warn ? 'yellow' : 'brand'} variant="light">
-            {bad ? `${bad} item(ns) impedem a prospecção automática` : warn ? `Pronto, com ${warn} aviso(s)` : 'Tudo pronto'}
+            {bad ? `${bad} pendência(s) impedem a prospecção` : warn ? `Pronto, com ${warn} aviso(s)` : 'Tudo pronto'}
           </Badge>
-          <Stack gap={8}>
-            {checks.map((c) => (
-              <Group key={c.id} gap={10} wrap="nowrap" align="flex-start">
-                {c.level === 'ok' ? <IconCircleCheck size={18} color="var(--mantine-color-teal-5)" style={{ flex: 'none', marginTop: 2 }} /> : c.level === 'warn' ? <IconAlertTriangle size={18} color="var(--mantine-color-yellow-5)" style={{ flex: 'none', marginTop: 2 }} /> : <IconCircleX size={18} color="var(--mantine-color-red-5)" style={{ flex: 'none', marginTop: 2 }} />}
-                <div className="min-w-0">
-                  <Text size="sm" fw={600}>
-                    {c.title}
+          {checks
+            .filter((c) => c.level !== 'ok')
+            .map((c) => (
+              <Group key={c.id} gap={8} wrap="nowrap" align="center" title={c.detail}>
+                {c.level === 'warn' ? <IconAlertTriangle size={16} color="var(--mantine-color-yellow-5)" style={{ flex: 'none' }} /> : <IconCircleX size={16} color="var(--mantine-color-red-5)" style={{ flex: 'none' }} />}
+                <Text size="sm" truncate>
+                  {c.title}
+                  <Text span size="xs" c="dimmed">
+                    {' '}
+                    — {c.detail.length > 70 ? `${c.detail.slice(0, 70)}…` : c.detail}
                   </Text>
-                  <Text size="xs" c="dimmed">
-                    {c.detail}
-                  </Text>
-                </div>
+                </Text>
               </Group>
             ))}
-          </Stack>
         </>
       )}
     </Section>
@@ -173,6 +172,7 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
   const [list, setList] = useState<HookDraft[]>(initial)
   const [saving, setSaving] = useState(false)
   const [wizard, setWizard] = useState<string | null>(null) // webhook aberto no assistente
+  const [openAdv, setOpenAdv] = useState<Record<string, boolean>>({}) // opções avançadas abertas por webhook
   useEffect(() => setList(initial), [initial])
 
   const stageOptions = useMemo(
@@ -222,7 +222,7 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
   const missingStage = list.some((h) => h.enabled && !h.prospectStageId)
 
   return (
-    <Section tour="bx-hooks" title="Webhooks de entrada (números a prospectar)" desc="Cada webhook recebe os eventos de saída do Bitrix, lê o telefone do lead/contato e o número da operação inicia a conversa. Defina qual etapa dispara e para qual funil vai o card quando o lead for qualificado.">
+    <Section tour="bx-hooks" title="Webhooks" desc="Cole a URL no Bitrix e escolha a etapa que dispara o contato.">
       {list.map((h) => {
         const custom = h.destination !== null
         const first = h.id === list[0]?.id // o tour aponta para o primeiro webhook
@@ -263,11 +263,8 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
               </div>
 
               <div data-tour={first ? 'hook-stage' : undefined}>
-                <Text size="sm" fw={500}>
-                  Funil e etapa que disparam o contato <span style={{ color: 'var(--mantine-color-red-6)' }}>*</span>
-                </Text>
-                <Text size="xs" c="dimmed" mb={6}>
-                  O webhook só aciona o agente quando o card cai nesta etapa do funil (ex.: mover para “Prospectar”). Em qualquer outra etapa o evento é ignorado. O assistente também escolhe as informações do card que a IA recebe.
+                <Text size="sm" fw={500} mb={4}>
+                  Etapa que dispara <span style={{ color: 'var(--mantine-color-red-6)' }}>*</span>
                 </Text>
                 <Group gap="xs" wrap="nowrap" align="center">
                   <div className="min-w-0 flex-1 rounded-md border border-[var(--mantine-color-dark-4)] px-3 py-1.5">
@@ -277,7 +274,7 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
                           {flat.find((i) => i.value === stageValue)?.label ?? h.prospectStageId}
                         </Text>
                         <Text size="xs" c="dimmed" truncate>
-                          {h.cardFields.length ? `${h.cardFields.length} informação(ões) do card para a IA: ${h.cardFields.map((f) => f.label).join(', ')}` : 'Nenhuma informação do card escolhida (a IA recebe só nome, telefone e título).'}
+                          {h.cardFields.length ? `${h.cardFields.length} campo(s) do card para a IA` : 'Só nome, telefone e título'}
                         </Text>
                       </>
                     ) : (
@@ -297,33 +294,30 @@ function HooksSection({ initial, defaults, deals, leads, loading, error, configu
                 )}
               </div>
 
-              <div data-tour={first ? 'hook-dest' : undefined}>
-                <Text size="sm" fw={500} mb={4}>
-                  Funil do card quando o lead for qualificado
-                </Text>
-                <SegmentedControl
-                  size="xs"
-                  mb="xs"
-                  value={custom ? 'custom' : 'default'}
-                  onChange={(v) => patch(h.id, { destination: v === 'custom' ? { ...defaults } : null })}
-                  data={[
-                    { value: 'default', label: 'Usar o funil padrão' },
-                    { value: 'custom', label: 'Funil específico deste webhook' },
-                  ]}
-                />
-                {custom ? (
-                  <DestinationPicker value={h.destination!} onChange={(d) => patch(h.id, { destination: d })} deals={deals} leads={leads} loading={loading} error={error} />
-                ) : (
-                  <Text size="xs" c="dimmed">
-                    Vai para o funil padrão definido abaixo.
-                  </Text>
-                )}
-              </div>
-
-              <div data-tour={first ? 'hook-agents' : undefined}>
-                <NumbersPicker value={h.instanceIds} onChange={(v) => patch(h.id, { instanceIds: v })} />
-              </div>
-              {h.url ? <HookTester hookId={h.id} /> : null}
+              <Button variant="subtle" color="gray" size="compact-xs" onClick={() => setOpenAdv((o) => ({ ...o, [h.id]: !o[h.id] }))} style={{ alignSelf: 'flex-start' }}>
+                {openAdv[h.id] ? 'Ocultar opções' : 'Mais opções (funil dos qualificados, números, teste)'}
+              </Button>
+              <Collapse expanded={!!openAdv[h.id]}>
+                <Stack gap="sm">
+                  <div data-tour={first ? 'hook-dest' : undefined}>
+                    <SegmentedControl
+                      size="xs"
+                      mb="xs"
+                      value={custom ? 'custom' : 'default'}
+                      onChange={(v) => patch(h.id, { destination: v === 'custom' ? { ...defaults } : null })}
+                      data={[
+                        { value: 'default', label: 'Qualificados: funil padrão' },
+                        { value: 'custom', label: 'Funil próprio' },
+                      ]}
+                    />
+                    {custom && <DestinationPicker value={h.destination!} onChange={(d) => patch(h.id, { destination: d })} deals={deals} leads={leads} loading={loading} error={error} />}
+                  </div>
+                  <div data-tour={first ? 'hook-agents' : undefined}>
+                    <NumbersPicker value={h.instanceIds} onChange={(v) => patch(h.id, { instanceIds: v })} />
+                  </div>
+                  {h.url ? <HookTester hookId={h.id} /> : null}
+                </Stack>
+              </Collapse>
             </Stack>
           </Card>
         )
@@ -401,7 +395,7 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
 
   return (
     <Stack>
-      <Section tour="bx-conn" title="Conexão com o Bitrix24 (webhook de entrada)" desc="Permite ao sistema ler leads/contatos, criar os cards qualificados, avisar vendedores e usar o calendário. Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada (permissões: CRM, Usuários, Calendário e Chat/IM).">
+      <Section tour="bx-conn" title="Conexão" desc="Webhook de entrada do Bitrix24 (permissões: CRM, Usuários, Calendário, Chat).">
         <Group align="flex-end" wrap="nowrap">
           <TextInput flex={1} label="URL do webhook" placeholder="https://empresa.bitrix24.com.br/rest/1/xxxxxxxxxxxxxxxx/" value={s.webhookUrl} onChange={(e) => set('webhookUrl', e.currentTarget.value)} error={s.webhookUrl.trim() && !configured ? (/\/crm\/(deal|lead)\//.test(s.webhookUrl) ? 'Este é o endereço de um card, não um webhook. Crie um em Aplicativos → Recursos para desenvolvedores → Outro → Webhook de entrada.' : 'Formato esperado: https://empresa.bitrix24.com.br/rest/1/xxxxxxxx/') : undefined} />
           <Button variant="light" leftSection={<IconPlugConnected size={16} />} loading={testing} disabled={!configured} onClick={test}>
@@ -422,7 +416,7 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
 
       <HooksSection initial={hooks} defaults={defaults} deals={deals.data} leads={leads.data} loading={loading} error={error} configured={saved} syncCalendar={s.syncCalendar} />
 
-      <Section tour="bx-default" title="Funil padrão dos qualificados" desc="Reunião marcada ou contrato confirmado: o SDR cria o card neste funil e avisa o vendedor no chat do Bitrix. Vale para todo webhook que não tenha funil próprio.">
+      <Section tour="bx-default" title="Funil padrão dos qualificados" desc="Onde nasce o card quando há reunião ou contrato.">
         <DestinationPicker value={defaults} onChange={(d) => setS((p) => ({ ...p, ...d }))} deals={deals.data} leads={leads.data} loading={loading} error={error} />
         <Group>
           <Button onClick={save} loading={saving}>
@@ -431,7 +425,7 @@ export function BitrixTab({ initial, hooks }: { initial: BitrixSettings; hooks: 
         </Group>
       </Section>
 
-      <Section title="Avisos e calendário" desc="Em fechamentos prioritários todos os vendedores marcados em Permissões são avisados; você pode incluir mais pessoas.">
+      <Section title="Avisos e calendário" desc="Quem mais é avisado nos fechamentos.">
         <MultiSelect
           label="Avisar também (usuários do Bitrix)"
           data={(users.data ?? []).map((u) => ({ value: u.id, label: u.name }))}

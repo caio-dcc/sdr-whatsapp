@@ -28,6 +28,7 @@ import type {
   LlmSettings,
 } from '@shared/types'
 import { DEFAULT_MESSAGES, MANUAL_KINDS } from '@shared/types'
+import { mergeJudgment, type JudgmentSettings } from '@shared/judgment'
 import { scoreOf } from '@shared/score'
 import { all, db, get, json, run } from './db'
 import { emit } from './bus'
@@ -71,6 +72,13 @@ export const operationSettings = (): OperationSettings => {
 export const llmSettings = (): LlmSettings => {
   const s = getSetting<Partial<LlmSettings>>('llm', {})
   return { provider: s.provider ?? DEFAULT_LLM.provider, models: { ...DEFAULT_LLM.models, ...s.models } }
+}
+/** Controle de Julgamento (critérios de avaliação do lead); em cache porque a nota é calculada a cada conversa listada */
+let judgmentCache: JudgmentSettings | null = null
+export const judgmentSettings = (): JudgmentSettings => (judgmentCache ??= mergeJudgment(getSetting<Partial<JudgmentSettings> | null>('judgment', null)))
+export function saveJudgment(j: JudgmentSettings) {
+  setSetting('judgment', j)
+  judgmentCache = mergeJudgment(j)
 }
 export const legalSettings = (): LegalSettings => ({ ...DEFAULT_LEGAL, ...getSetting<Partial<LegalSettings>>('legal', {}) })
 
@@ -497,7 +505,7 @@ const CONV_SELECT = `SELECT c.*, l.name AS lead_name, l.phone AS lead_phone, l.b
 
 const toConv = (r: any): Conversation => ({
   id: r.id,
-  score: scoreOf({ stage: r.stage, unanswered: r.unanswered, needsHuman: !!r.needs_human, inCount: r.in_count, lastMessageAt: r.last_message_at, hasMeeting: !!r.has_meeting }),
+  score: scoreOf({ stage: r.stage, unanswered: r.unanswered, needsHuman: !!r.needs_human, inCount: r.in_count, lastMessageAt: r.last_message_at, hasMeeting: !!r.has_meeting }, Date.now(), judgmentSettings().score),
   traits: r.triage
     ? { hostility: r.hostility ?? 0, understanding: r.understanding ?? 5, reception: r.reception ?? 5, temperature: r.temperature ?? 5, avgReplySeconds: r.avg_reply_sec ?? null, triage: r.triage as Triage }
     : r.avg_reply_sec != null

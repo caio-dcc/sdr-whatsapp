@@ -1,60 +1,83 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Alert, Badge, Button, Group, SegmentedControl, Stack, Text, Title } from '@mantine/core'
-import { IconBrain, IconFlask, IconIdBadge2, IconPencil, IconSend } from '@tabler/icons-react'
-import { OptionPicker } from '@/components/OptionPicker'
+import { useMemo, useState } from 'react'
+import { ActionIcon, Alert, Badge, Button, Card, Group, Modal, Pagination, Progress, SegmentedControl, Select, Stack, Table, Text, TextInput, Title } from '@mantine/core'
+import { IconBrain, IconChartBar, IconFlask, IconIdBadge2, IconPencil, IconPlus, IconSearch, IconSend, IconX } from '@tabler/icons-react'
+import type { AgentRow } from '@shared/types'
+import { humanSeconds } from '@shared/score'
 import { Loading } from '@/components/Loading'
 import { AgentDrawer } from '@/components/dashboard/AgentDrawer'
-import { useAgents, useDossier, useMe } from '@/lib/queries'
+import { useAgentsOverview, useDossier, useMe } from '@/lib/queries'
 import { BehaviorTab } from './BehaviorTab'
 import { DossierTab } from './DossierTab'
+import { PerformanceTab } from './PerformanceTab'
 import { PlaygroundTab } from './PlaygroundTab'
 import { QueueTab } from './QueueTab'
 
-const STORE = 'op-agent'
-const tab = (icon: React.ReactNode, label: string, tour: string) => (
-  <span data-tour={tour} className="inline-flex items-center justify-center gap-2 px-2">
+type View = 'desempenho' | 'dossie' | 'comportamento' | 'fila' | 'playground'
+const PAGE_SIZE = 10
+const pct = (n: number) => `${Math.round(n * 100)}%`
+const tab = (icon: React.ReactNode, label: string) => (
+  <span className="inline-flex items-center justify-center gap-2 px-2">
     {icon}
     {label}
   </span>
 )
 
+const SORTS = [
+  { value: 'label', label: 'Nome' },
+  { value: 'conversations', label: 'Mais conversas' },
+  { value: 'successRate', label: 'Maior sucesso' },
+  { value: 'meetings', label: 'Mais reuniões' },
+  { value: 'replyRate', label: 'Maior taxa de resposta' },
+] as const
+type SortKey = (typeof SORTS)[number]['value']
+
+const sortValue = (a: AgentRow, k: SortKey) => (k === 'label' ? a.label.toLowerCase() : k === 'conversations' ? a.stats.conversations : k === 'successRate' ? a.stats.successRate : k === 'meetings' ? a.stats.meetings : a.stats.replyRate)
+
 /**
- * Rota /agentes: escolha um agente e veja o dossiê completo (quem é, números, webhooks, documentos, desempenho),
- * o comportamento (regras, tons, ferramentas, cadência, barreiras) e o playground para conversar com ele sem WhatsApp.
+ * Rota /agentes: tabela de agentes (com busca, filtros, ordenação e paginação). Clicar numa linha — ou em qualquer coluna —
+ * abre o modal do agente com o desempenho (e o dossiê, o comportamento, a fila de disparos e o playground em abas).
  */
 export function AgentsView() {
-  const { data: agents = [], isLoading } = useAgents()
+  const { data: rows = [], isLoading, error } = useAgentsOverview()
   const { data: me } = useMe()
-  const [agentId, setAgentId] = useState<string | null>(null)
-  const [view, setView] = useState('dossie')
-  const [editing, setEditing] = useState(false)
+  const [q, setQ] = useState('')
+  const [company, setCompany] = useState<string | null>(null)
+  const [state, setState] = useState<string | null>(null)
+  const [sort, setSort] = useState<SortKey>('label')
+  const [page, setPage] = useState(1)
+  const [open, setOpen] = useState<{ id: string; view: View } | null>(null)
+  const [editing, setEditing] = useState<string | null | undefined>(undefined) // undefined = fechado · null = novo agente
+  const canEdit = !!me && (me.admin || me.canUploadDocs)
 
-  // lembra o último agente escolhido (só neste navegador)
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORE)
-      if (saved) setAgentId(saved)
-    } catch {
-      /* sem armazenamento: começa pelo primeiro */
-    }
-  }, [])
-  useEffect(() => {
-    if (agents.length && !agents.some((a) => a.id === agentId)) setAgentId(agents[0].id)
-  }, [agents, agentId])
-  const pick = (v: string | null) => {
-    setAgentId(v)
-    try {
-      if (v) localStorage.setItem(STORE, v)
-    } catch {
-      /* ignora */
-    }
+  const companies = useMemo(() => [...new Set(rows.map((r) => r.company.trim()).filter(Boolean))].sort(), [rows])
+  const filtered = useMemo(() => {
+    const t = q.trim().toLowerCase()
+    return rows
+      .filter((r) => (!t || `${r.label} ${r.name} ${r.company}`.toLowerCase().includes(t)) && (!company || r.company.trim() === company) && (!state || (state === 'online' ? r.numbers.connected > 0 : state === 'offline' ? r.numbers.total > 0 && !r.numbers.connected : r.numbers.total === 0)))
+      .sort((a, b) => {
+        const x = sortValue(a, sort)
+        const y = sortValue(b, sort)
+        return sort === 'label' ? String(x).localeCompare(String(y)) : Number(y) - Number(x)
+      })
+  }, [rows, q, company, state, sort])
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const cur = Math.min(page, pages)
+  const shown = filtered.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE)
+  const reset = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v)
+    setPage(1)
   }
 
-  const { data: d, error, isLoading: loading } = useDossier(agentId)
-  const canTest = !!me && (me.admin || me.canTakeover)
-  const canEdit = !!me && (me.admin || me.canUploadDocs)
+  // clicar numa coluna abre o modal já na aba daquela característica; clicar na linha abre o desempenho
+  const cell = (r: AgentRow, view: View) => ({
+    onClick: (e: React.MouseEvent) => {
+      e.stopPropagation()
+      setOpen({ id: r.id, view })
+    },
+    style: { cursor: 'pointer' },
+  })
 
   return (
     <div className="scroll-thin h-full overflow-auto p-4">
@@ -63,83 +86,202 @@ export function AgentsView() {
           <div>
             <Title order={3}>Agentes</Title>
             <Text size="xs" c="dimmed">
-              Escolha um agente para ver o dossiê, o comportamento e conversar com ele no playground.
+              Clique em um agente (ou em qualquer coluna) para ver o desempenho, o dossiê, o comportamento, a fila de disparos e o playground.
             </Text>
           </div>
-          <Group data-tour="agents-picker" align="flex-end" gap="xs" wrap="nowrap">
-            <OptionPicker
-              forceSelect
-              miw={300}
-              label="Agente"
-              data={agents.map((a) => ({ value: a.id, label: `${a.label} — ${a.name}${a.company ? ` · ${a.company}` : ''}` }))}
-              value={agentId}
-              onChange={pick}
-              allowDeselect={false}
-              placeholder={isLoading ? 'Carregando…' : 'Nenhum agente criado'}
-              searchable
-              nothingFoundMessage="Nenhum agente"
-            />
-            {canEdit && (
-              <Button data-tour="agents-edit" variant="light" leftSection={<IconPencil size={14} />} onClick={() => setEditing(true)} disabled={!agentId}>
-                Editar
-              </Button>
-            )}
-          </Group>
+          {canEdit && (
+            <Button data-tour="agents-edit" leftSection={<IconPlus size={14} />} variant="light" onClick={() => setEditing(null)}>
+              Novo agente
+            </Button>
+          )}
         </Group>
 
-        {isLoading && <Loading />}
-        {!isLoading && !agents.length && <Alert color="blue">Nenhum agente criado. Crie o primeiro em Dashboard → Conexões de WhatsApp → Agentes.</Alert>}
-        {error && <Alert color="red">{(error as Error).message}</Alert>}
+        <Group data-tour="agents-picker" gap="xs" align="flex-end" wrap="wrap">
+          <TextInput
+            label="Buscar"
+            placeholder="Nome, apresentação ou empresa"
+            leftSection={<IconSearch size={14} />}
+            rightSection={q ? <ActionIcon size="xs" variant="subtle" color="gray" aria-label="Limpar busca" onClick={() => reset(setQ)('')}><IconX size={12} /></ActionIcon> : null}
+            value={q}
+            onChange={(e) => reset(setQ)(e.currentTarget.value)}
+            w={260}
+          />
+          <Select label="Empresa" placeholder="Todas" data={companies} value={company} onChange={reset(setCompany)} clearable disabled={!companies.length} w={200} />
+          <Select
+            label="Números"
+            placeholder="Todos"
+            data={[
+              { value: 'online', label: 'Com número conectado' },
+              { value: 'offline', label: 'Números desconectados' },
+              { value: 'none', label: 'Sem número' },
+            ]}
+            value={state}
+            onChange={reset(setState)}
+            clearable
+            w={210}
+          />
+          <Select label="Ordenar por" data={SORTS.map((s) => ({ value: s.value, label: s.label }))} value={sort} onChange={(v) => reset(setSort)((v as SortKey) ?? 'label')} allowDeselect={false} w={200} />
+        </Group>
 
-        {agentId && (
+        {error && <Alert color="red">{(error as Error).message}</Alert>}
+        {isLoading && <Loading />}
+        {!isLoading && !rows.length && !error && <Alert color="blue">Nenhum agente criado. {canEdit ? 'Use “Novo agente”.' : 'Peça a um administrador para criar o primeiro.'}</Alert>}
+
+        {!!rows.length && (
+          <Card withBorder padding={0}>
+            <Table.ScrollContainer minWidth={980}>
+              <Table highlightOnHover verticalSpacing="sm" fz="sm">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Agente</Table.Th>
+                    <Table.Th>Empresa</Table.Th>
+                    <Table.Th>Números</Table.Th>
+                    <Table.Th>Docs</Table.Th>
+                    <Table.Th>Conversas</Table.Th>
+                    <Table.Th>Sucesso</Table.Th>
+                    <Table.Th>Respondem</Table.Th>
+                    <Table.Th>Reuniões</Table.Th>
+                    <Table.Th>Tom do cliente</Table.Th>
+                    <Table.Th>Demora</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {shown.map((r) => {
+                    const s = r.stats
+                    const tone = s.avgHostility == null ? null : Math.round((10 - s.avgHostility) * 10) / 10
+                    return (
+                      <Table.Tr key={r.id} onClick={() => setOpen({ id: r.id, view: 'desempenho' })} style={{ cursor: 'pointer' }}>
+                        <Table.Td {...cell(r, 'desempenho')}>
+                          <Text fw={600} size="sm">
+                            {r.label}
+                          </Text>
+                          <Text size="xs" c="dimmed">
+                            Apresenta-se como {r.name}
+                          </Text>
+                        </Table.Td>
+                        <Table.Td {...cell(r, 'dossie')}>{r.company || '—'}</Table.Td>
+                        <Table.Td {...cell(r, 'dossie')}>
+                          <Badge variant="light" color={r.numbers.connected ? 'teal' : r.numbers.total ? 'yellow' : 'gray'}>
+                            {r.numbers.connected}/{r.numbers.total} conectado{r.numbers.connected === 1 ? '' : 's'}
+                          </Badge>
+                        </Table.Td>
+                        <Table.Td {...cell(r, 'dossie')}>{r.docs}</Table.Td>
+                        <Table.Td {...cell(r, 'desempenho')}>
+                          {s.conversations}
+                          {!!s.active && (
+                            <Text span size="xs" c="dimmed">
+                              {' '}
+                              · {s.active} ativa{s.active === 1 ? '' : 's'}
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td {...cell(r, 'desempenho')} miw={110}>
+                          <Text size="sm">{s.success + s.failed ? pct(s.successRate) : '—'}</Text>
+                          <Progress size={4} value={s.successRate * 100} color="teal" aria-label="Taxa de sucesso" />
+                        </Table.Td>
+                        <Table.Td {...cell(r, 'desempenho')}>{s.conversations ? pct(s.replyRate) : '—'}</Table.Td>
+                        <Table.Td {...cell(r, 'desempenho')}>{s.meetings}</Table.Td>
+                        <Table.Td {...cell(r, 'desempenho')}>{tone == null ? '—' : `${tone}/10`}</Table.Td>
+                        <Table.Td {...cell(r, 'desempenho')}>{s.avgReplySeconds == null ? '—' : humanSeconds(s.avgReplySeconds)}</Table.Td>
+                      </Table.Tr>
+                    )
+                  })}
+                </Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
+            {!shown.length && (
+              <Text size="sm" c="dimmed" ta="center" py="md">
+                Nenhum agente com esses filtros.
+              </Text>
+            )}
+          </Card>
+        )}
+        {filtered.length > PAGE_SIZE && (
+          <Group justify="space-between">
+            <Text size="xs" c="dimmed">
+              {filtered.length} agentes · página {cur} de {pages}
+            </Text>
+            <Pagination total={pages} value={cur} onChange={setPage} size="sm" />
+          </Group>
+        )}
+      </Stack>
+
+      <AgentModal target={open} onClose={() => setOpen(null)} onEdit={(id) => setEditing(id)} canEdit={canEdit} canTest={!!me && (me.admin || me.canTakeover)} />
+      <AgentDrawer open={editing !== undefined} initialAgentId={editing ?? null} onClose={() => setEditing(undefined)} />
+    </div>
+  )
+}
+
+/** modal do agente: desempenho (padrão), dossiê, comportamento, fila de disparos e playground */
+function AgentModal({ target, onClose, onEdit, canEdit, canTest }: { target: { id: string; view: View } | null; onClose: () => void; onEdit: (id: string) => void; canEdit: boolean; canTest: boolean }) {
+  const id = target?.id ?? null
+  const [picked, setPicked] = useState<{ key: string; view: View } | null>(null)
+  // a aba escolhida vale só para esta abertura (o clique na coluna define a inicial)
+  const key = target ? `${target.id}:${target.view}` : ''
+  const view: View = picked?.key === key ? picked.view : (target?.view ?? 'desempenho')
+  const { data: d, error, isLoading } = useDossier(id)
+  // "Editar" na aba Desempenho libera os valores dos critérios; vale só para esta abertura
+  const [editKey, setEditKey] = useState('')
+  const editingCriteria = editKey === key && view === 'desempenho'
+
+  return (
+    <Modal
+      opened={!!target}
+      onClose={onClose}
+      size="min(1200px, 95vw)"
+      title={
+        <Group gap="xs">
+          <Text fw={700}>{d?.agent.label ?? 'Agente'}</Text>
+          {d && (
+            <Text size="sm" c="dimmed">
+              {d.agent.name}
+              {d.agent.company ? ` · ${d.agent.company}` : ''}
+            </Text>
+          )}
+          {canEdit && id && (
+            <Button
+              size="compact-xs"
+              variant={editingCriteria ? 'filled' : 'light'}
+              leftSection={<IconPencil size={12} />}
+              onClick={() => (view === 'desempenho' ? setEditKey(editingCriteria ? '' : key) : onEdit(id))}
+            >
+              {editingCriteria ? 'Editando critérios' : 'Editar'}
+            </Button>
+          )}
+          {canEdit && id && view === 'desempenho' && (
+            <Button size="compact-xs" variant="subtle" color="gray" onClick={() => onEdit(id)}>
+              Dados do agente
+            </Button>
+          )}
+        </Group>
+      }
+      keepMounted={false}
+    >
+      <Stack gap="md">
+        <SegmentedControl
+          fullWidth
+          value={view}
+          onChange={(v) => setPicked({ key, view: v as View })}
+          data={[
+            { value: 'desempenho', label: tab(<IconChartBar size={16} />, 'Desempenho') },
+            { value: 'dossie', label: tab(<IconIdBadge2 size={16} />, 'Dossiê') },
+            { value: 'comportamento', label: tab(<IconBrain size={16} />, 'Comportamento') },
+            { value: 'fila', label: tab(<IconSend size={16} />, 'Fila de disparos') },
+            { value: 'playground', label: tab(<IconFlask size={16} />, 'Playground') },
+          ]}
+        />
+        {error && <Alert color="red">{(error as Error).message}</Alert>}
+        {isLoading && !d && <Loading />}
+        {d && (
           <>
-            <Group gap={6}>
-              {d && (
-                <>
-                  <Badge variant="light" color={d.numbers.some((n) => n.status === 'open') ? 'teal' : 'gray'}>
-                    {d.numbers.length} número{d.numbers.length === 1 ? '' : 's'} · {d.numbers.filter((n) => n.status === 'open').length} conectado{d.numbers.filter((n) => n.status === 'open').length === 1 ? '' : 's'}
-                  </Badge>
-                  <Badge variant="light" color={d.llm.hasKey ? 'blue' : 'red'}>
-                    IA: {d.llm.model}
-                    {d.llm.hasKey ? '' : ' (sem chave)'}
-                  </Badge>
-                  <Badge variant="light" color="gray">
-                    {d.docs.length} documento{d.docs.length === 1 ? '' : 's'}
-                  </Badge>
-                </>
-              )}
-            </Group>
-            <SegmentedControl
-              data-tour="agents-tabs"
-              fullWidth
-              size="md"
-              value={view}
-              onChange={setView}
-              data={[
-                { value: 'dossie', label: tab(<IconIdBadge2 size={16} />, 'Dossiê', 'tab-dossie') },
-                { value: 'comportamento', label: tab(<IconBrain size={16} />, 'Comportamento', 'tab-comportamento') },
-                { value: 'fila', label: tab(<IconSend size={16} />, 'Fila de disparos', 'tab-fila') },
-                { value: 'playground', label: tab(<IconFlask size={16} />, 'Playground', 'tab-playground') },
-              ]}
-            />
-            {loading && !d && <Loading />}
-            {d && (
-              <>
-                {view === 'dossie' && <DossierTab d={d} />}
-                {view === 'comportamento' && <BehaviorTab d={d} />}
-                {view === 'fila' && <QueueTab agentId={d.agent.id} canStart={canTest} />}
-              </>
-            )}
-            {/* o playground fica montado (só escondido) para não perder a conversa ao trocar de aba */}
-            {d && (
-              <div data-tour="agents-playground" className={view === 'playground' ? '' : 'hidden'}>
-                {canTest ? <PlaygroundTab key={d.agent.id} agent={d.agent} /> : <Alert color="yellow">Você não tem permissão para conversar com os agentes (precisa da permissão de assumir conversas).</Alert>}
-              </div>
-            )}
+            {view === 'desempenho' && <PerformanceTab d={d} editing={editingCriteria} onDoneEditing={() => setEditKey('')} />}
+            {view === 'dossie' && <DossierTab d={d} />}
+            {view === 'comportamento' && <BehaviorTab d={d} />}
+            {view === 'fila' && <QueueTab agentId={d.agent.id} canStart={canTest} />}
+            {view === 'playground' && (canTest ? <PlaygroundTab key={d.agent.id} agent={d.agent} /> : <Alert color="yellow">Você não tem permissão para conversar com os agentes (precisa da permissão de assumir conversas).</Alert>)}
           </>
         )}
       </Stack>
-      <AgentDrawer open={editing} initialAgentId={agentId} onClose={() => setEditing(false)} />
-    </div>
+    </Modal>
   )
 }
