@@ -14,6 +14,9 @@ import { buildOpening, inBusinessHours, sendFixed, sendFixedParts } from './conv
 const queue: string[] = []
 let running = false
 
+/** estado do disparador (para a aba Fila do agente) */
+export const queueState = () => ({ running, waiting: queue.length })
+
 /** número que vai iniciar a próxima conversa: conectado, ligado, com agente ativo e abaixo do limite diário */
 export function pickInstance(exclude: string[] = [], agentId?: string | null, allowed: string[] = []): Instance | null {
   const limit = operationSettings().dailyLimitPerNumber

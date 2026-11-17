@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Alert, Badge, Button, Group, SegmentedControl, Stack, Text, Title } from '@mantine/core'
-import { IconBrain, IconFlask, IconIdBadge2, IconPencil } from '@tabler/icons-react'
+import { IconBrain, IconFlask, IconIdBadge2, IconPencil, IconSend } from '@tabler/icons-react'
 import { OptionPicker } from '@/components/OptionPicker'
 import { Loading } from '@/components/Loading'
 import { AgentDrawer } from '@/components/dashboard/AgentDrawer'
@@ -10,6 +10,7 @@ import { useAgents, useDossier, useMe } from '@/lib/queries'
 import { BehaviorTab } from './BehaviorTab'
 import { DossierTab } from './DossierTab'
 import { PlaygroundTab } from './PlaygroundTab'
+import { QueueTab } from './QueueTab'
 
 const STORE = 'op-agent'
 const tab = (icon: React.ReactNode, label: string, tour: string) => (
@@ -117,6 +118,7 @@ export function AgentsView() {
               data={[
                 { value: 'dossie', label: tab(<IconIdBadge2 size={16} />, 'Dossiê', 'tab-dossie') },
                 { value: 'comportamento', label: tab(<IconBrain size={16} />, 'Comportamento', 'tab-comportamento') },
+                { value: 'fila', label: tab(<IconSend size={16} />, 'Fila de disparos', 'tab-fila') },
                 { value: 'playground', label: tab(<IconFlask size={16} />, 'Playground', 'tab-playground') },
               ]}
             />
@@ -125,6 +127,7 @@ export function AgentsView() {
               <>
                 {view === 'dossie' && <DossierTab d={d} />}
                 {view === 'comportamento' && <BehaviorTab d={d} />}
+                {view === 'fila' && <QueueTab agentId={d.agent.id} canStart={canTest} />}
               </>
             )}
             {/* o playground fica montado (só escondido) para não perder a conversa ao trocar de aba */}

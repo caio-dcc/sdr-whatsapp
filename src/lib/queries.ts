@@ -1,7 +1,7 @@
 'use client'
 
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
-import type { Agent, AgentDossier, AgentHookLink, AllSettings, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
+import type { Agent, AgentDossier, AgentQueue, AgentHookLink, AllSettings, Collaborator, Conversation, ConversationDetail, DashboardData, InsightsData, Me, Meeting, ReportData, RealtimeMsg } from '@shared/types'
 import { api, ApiError } from './api'
 
 export const qk = {
@@ -53,6 +53,10 @@ export const useAgentHooks = (agentId: string | null, enabled = true) =>
 export const useDossier = (agentId: string | null) =>
   useQuery({ queryKey: ['dossier', agentId], queryFn: () => api<AgentDossier>(`/agents/${agentId}/dossier`), enabled: !!agentId, staleTime: 15_000, refetchInterval: 60_000 })
 
+/** fila de disparos do agente (acompanhamento); atualiza a cada 10 s */
+export const useAgentQueue = (agentId: string | null, enabled = true) =>
+  useQuery({ queryKey: ['agent-queue', agentId], queryFn: () => api<AgentQueue>(`/agents/${agentId}/queue`), enabled: !!agentId && enabled, staleTime: 3000, refetchInterval: 10_000 })
+
 export const useAgents = () => useQuery({ queryKey: qk.agents, queryFn: () => api<Agent[]>('/agents'), staleTime: 30_000 })
 
 export const useCollaborators =(enabled = true) => useQuery({ queryKey: qk.collaborators, queryFn: () => api<Collaborator[]>('/collaborators'), enabled })
@@ -67,6 +71,7 @@ export function onRealtime(client: QueryClient, batch: RealtimeMsg[]) {
   for (const m of batch) {
     if (m.type === 'instance' || m.type === 'lead' || m.type === 'conversation' || m.type === 'message') dash = true
     if (m.type === 'lead') void client.invalidateQueries({ queryKey: ['clients'] })
+    if (m.type === 'lead') void client.invalidateQueries({ queryKey: ['agent-queue'] })
     if (m.type === 'conversation' || m.type === 'message') {
       convs.add(m.conversationId)
       void client.invalidateQueries({ queryKey: ['conv-search'] })

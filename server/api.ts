@@ -13,6 +13,7 @@ import { respond, sendHuman, sendHumanVoice, setMode } from './flows/converse'
 import { enqueueLead, pickInstance, pickupPending } from './flows/outbound'
 import { finishConversation, summarize } from './flows/outcome'
 import { ARGUMENTS, analyzeConversation, guideAgent } from './flows/guide'
+import { buildAgentQueue, newLeadIds } from './agent/queue'
 import { buildInsights } from './insights'
 import { paymentSettings } from './payments'
 import { readiness } from './readiness'
@@ -352,6 +353,22 @@ api.get('/agents/:id/dossier', (req, res) => {
   const d = buildDossier(String(req.params.id))
   if (!d) throw notFound('Agente não encontrado.')
   res.json(d)
+})
+
+/* fila de disparos do agente: acompanhamento e botão "Disparar fila" (coloca os leads novos dele na fila agora) */
+api.get('/agents/:id/queue', (req, res) => {
+  const id = String(req.params.id)
+  if (!repo.getAgent(id)) throw notFound('Agente não encontrado.')
+  res.json(buildAgentQueue(id))
+})
+api.post('/agents/:id/queue/start', takeover, (req, res) => {
+  const id = String(req.params.id)
+  const agent = repo.getAgent(id)
+  if (!agent) throw notFound('Agente não encontrado.')
+  const ids = newLeadIds(id)
+  for (const leadId of ids) enqueueLead(leadId)
+  repo.logEvent('first_contact', `Fila do agente “${agent.label}” disparada pela equipe: ${ids.length} lead(s) enfileirado(s).`)
+  res.json({ started: ids.length, queue: buildAgentQueue(id) })
 })
 
 /*

@@ -639,6 +639,18 @@ export interface AgentDossier {
   behavior: AgentBehavior
 }
 
+/** fila de disparos de um agente: quem espera, quem já foi contatado e o que o sistema fez */
+export interface AgentQueue {
+  counts: { new: number; queued: number; contacted: number; replied: number; invalid: number; total: number; contactedToday: number }
+  worker: { running: boolean; waiting: number }
+  gapSeconds: { min: number; max: number }
+  inBusinessHours: boolean
+  numbersReady: number
+  etaMinutes: number | null
+  items: { id: string; name: string | null; phone: string; status: LeadStatus; source: string; updatedAt: number }[]
+  events: { ts: number; level: string; text: string }[]
+}
+
 /** cenário do playground: o cliente fictício e a prospecção (os mesmos campos da Prospecção manual) */
 export interface PlaygroundScenario {
   name: string
