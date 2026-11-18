@@ -1,9 +1,8 @@
 'use client'
 
-import { useMemo, useState } from 'react'
-import { ActionIcon, Alert, Badge, Card, Drawer, Group, Input, Loader, SegmentedControl, SimpleGrid, Stack, Table, Text, Title, Tooltip } from '@mantine/core'
+import { useState } from 'react'
+import { ActionIcon, Alert, Badge, Card, Drawer, Group, Input, Loader, SegmentedControl, Stack, Table, Text, Title, Tooltip } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
-import { BarChart } from '@mantine/charts'
 import { DatePickerInput, type DatesRangeValue } from '@mantine/dates'
 import { IconCalendar, IconMessageCircle } from '@tabler/icons-react'
 import type { ReportProspectRow } from '@shared/types'
@@ -14,7 +13,6 @@ import { useDashboard, useMe, useReport } from '@/lib/queries'
 import { useUi } from '@/lib/store'
 import { ChatPanel } from '@/components/dashboard/ChatPanel'
 
-const pct = (n: number) => `${Math.round(n * 100)}%`
 
 /** verde (bom) → amarelo → vermelho (ruim); `v` já na escala "quanto maior, melhor" */
 const toneColor = (v: number) => (v >= 7 ? 'teal' : v >= 4 ? 'yellow' : 'red')
@@ -38,24 +36,6 @@ function OutcomeCell({ row }: { row: ReportProspectRow }) {
       {ok ? 'Concluída' : 'Falha'}
       {row.outcomeKind ? ` · ${OUTCOME_KIND_LABEL[row.outcomeKind]}` : ''}
     </Badge>
-  )
-}
-
-function Kpi({ label, value, hint, color }: { label: string; value: string | number; hint?: string; color?: string }) {
-  return (
-    <Card withBorder padding="sm" radius="md">
-      <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
-        {label}
-      </Text>
-      <Text fz={26} fw={700} c={color} lh={1.2}>
-        {value}
-      </Text>
-      {hint && (
-        <Text size="xs" c="dimmed">
-          {hint}
-        </Text>
-      )}
-    </Card>
   )
 }
 
@@ -91,7 +71,6 @@ export function ReportView() {
   const ready = !!range[0] && !!range[1]
   const { data: r, isFetching, error } = useReport(from, to, instanceId ?? undefined, ready && !!me?.canViewReports)
 
-  const chart = useMemo(() => (r?.daily ?? []).map((d) => ({ dia: dayjs(d.day).format('DD/MM'), Prospectadas: d.contacted, Concluídas: d.success, Falhas: d.failed })), [r])
 
   if (me && !me.canViewReports) return <Alert m="md" color="yellow">Você não tem permissão para ver relatórios.</Alert>
 
@@ -130,33 +109,6 @@ export function ReportView() {
         {error && <Alert color="red">{(error as Error).message}</Alert>}
         {r && (
           <>
-            <SimpleGrid cols={{ base: 2, sm: 3, lg: 6 }} spacing="sm">
-              <Kpi label="Prospectadas" value={r.totals.contacted} hint={`${r.totals.leads} leads novos`} />
-              <Kpi label="Responderam" value={r.totals.replied} hint={`${pct(r.totals.replyRate)} das prospectadas`} />
-              <Kpi label="Confirmaram" value={r.totals.confirmed} hint="Disseram “Sim” à identidade" />
-              <Kpi label="Concluídas" value={r.totals.success} color="brand" hint={`${pct(r.totals.successRate)} das encerradas`} />
-              <Kpi label="Reuniões" value={r.totals.meetings} color="brand" hint={`${r.totals.contracts} quiseram fechar contrato`} />
-              <Kpi label="Falhas" value={r.totals.failed} color="red" hint={`${r.totals.handoffs} passaram para humano`} />
-            </SimpleGrid>
-            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
-              <Kpi label="Mensagens enviadas" value={r.totals.messagesOut} />
-              <Kpi label="Mensagens recebidas" value={r.totals.messagesIn} />
-              <Kpi label="1ª resposta (média)" value={r.totals.avgFirstReplyMinutes == null ? '—' : `${r.totals.avgFirstReplyMinutes} min`} />
-            </SimpleGrid>
-
-            <Card withBorder padding="md" radius="md">
-              <Text fw={600} mb="xs">
-                Evolução por dia
-              </Text>
-              {chart.length ? (
-                <BarChart h={260} data={chart} dataKey="dia" series={[{ name: 'Prospectadas', color: 'gray.6' }, { name: 'Concluídas', color: 'brand.6' }, { name: 'Falhas', color: 'red.6' }]} withLegend tickLine="y" />
-              ) : (
-                <Text size="sm" c="dimmed">
-                  Sem atividade no período.
-                </Text>
-              )}
-            </Card>
-
             <Card withBorder padding="md" radius="md">
               <Text fw={600} mb="xs">
                 Números prospectados
