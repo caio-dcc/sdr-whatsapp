@@ -67,7 +67,7 @@ export function RightNav() {
     <nav aria-label="Navegação principal" className="flex h-full w-full flex-col p-2">
       <div className="mb-3 flex flex-col items-center gap-1 p-1">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/brand/simbolo-escuro.svg" alt="Operação SDR" width={44} height={44} className="flex-none" />
+        <img src="/brand/whatsapp.svg" alt="WhatsApp" width={44} height={44} className="flex-none" />
         <Text fw={700} lh={1.1} size="calc(10px + 0.1rem)" ta="center">
           Operação SDR
         </Text>

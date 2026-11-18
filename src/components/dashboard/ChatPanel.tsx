@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActionIcon, Alert, Badge, Button, Group, Menu, Modal, Stack, Text, TextInput, Textarea, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconArrowRight, IconCalendarEvent, IconCheck, IconSettings, IconGitCommit, IconHandStop, IconPlayerPlay, IconRobot, IconSend, IconTrash, IconUser, IconX } from '@tabler/icons-react'
+import { IconCalendarEvent, IconCheck, IconSettings, IconHandStop, IconPlayerPlay, IconRobot, IconSend, IconTrash, IconUser, IconX } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationDetail, Message } from '@shared/types'
 import { api } from '@/lib/api'
@@ -12,7 +12,7 @@ import { qk, useConversation, useMe } from '@/lib/queries'
 import { useUi } from '@/lib/store'
 import { useDeleteConversation } from './ConversationLists'
 import { ConversationTimelineModal } from './ConversationTimelineModal'
-import { Empty, OutcomeBadge, PanelShell, ScoreBadge } from './common'
+import { Empty, OutcomeBadge, PanelShell } from './common'
 import { TraitBars } from './TraitBars'
 import { VoiceRecorder } from './VoiceRecorder'
 
@@ -254,26 +254,10 @@ export function ChatPanel() {
               <Text fw={600} truncate>
                 {conv.leadName ?? phoneFmt(conv.leadPhone)}
               </Text>
-              <Badge size="xs" variant="light" color="brand" leftSection={<IconGitCommit size={11} />}>
-                Linha do Tempo
-              </Badge>
             </Group>
             <Group gap={8} wrap="nowrap">
-              {!closed && <ScoreBadge score={conv.score} wide />}
               {closed ? <OutcomeBadge c={conv} /> : <Badge size="sm" color={conv.mode === 'human' ? 'blue' : 'brand'}>{conv.mode === 'human' ? (conv.needsHuman ? 'Aguardando humano' : `Humano${conv.assignedTo ? ` · ${conv.assignedTo}` : ''}`) : 'Agente SDR'}</Badge>}
             </Group>
-          </Group>
-          <Group gap={4} wrap="nowrap">
-            <Text size="xs" c="brand.4" truncate>
-              {conv.instanceLabel ?? 'sem número'} · {phoneFmt(conv.fromPhone)}
-            </Text>
-            <IconArrowRight size={12} style={{ flex: 'none' }} />
-            <Text size="xs" c="dimmed" truncate>
-              {phoneFmt(conv.leadPhone)}
-            </Text>
-            <Text size="xs" c="dimmed" ml="auto" style={{ flex: 'none' }}>
-              iniciada {dm(conv.createdAt)}
-            </Text>
           </Group>
           <TraitBars conv={conv} />
           {(conv.meeting || canTake) && (

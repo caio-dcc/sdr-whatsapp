@@ -30,7 +30,7 @@ function TopBar() {
   )
 }
 
-/** Moldura: sidebar vertical à esquerda (largura fixa de 118px = 88px + 30px) e conteúdo à direita. */
+/** Moldura: sidebar principal à esquerda (largura fixa de 118px = 88px + 30px) e conteúdo à direita. */
 export function AppFrame({ children }: { children: ReactNode }) {
   const onDashboard = usePathname() === '/'
   return (
@@ -38,20 +38,20 @@ export function AppFrame({ children }: { children: ReactNode }) {
       <aside className="h-full w-[118px] flex-none overflow-hidden border-r border-[var(--mantine-color-dark-5)] bg-[var(--mantine-color-dark-8)]">
         <RightNav />
       </aside>
+      {/* barra de quadrantes, ao lado da principal e mais estreita: só no dashboard; desliza para dentro/fora ao trocar de rota */}
+      <aside
+        aria-hidden={!onDashboard}
+        inert={!onDashboard}
+        className={`h-full flex-none overflow-hidden bg-[var(--mantine-color-dark-8)] transition-[width,border-color] duration-300 ease-out ${onDashboard ? 'w-[80px] border-r border-[var(--mantine-color-dark-5)]' : 'w-0 border-r border-transparent'}`}
+      >
+        <div className={`h-full w-[80px] transition-transform duration-300 ease-out ${onDashboard ? 'translate-x-0' : '-translate-x-full'}`}>
+          <DashboardNav />
+        </div>
+      </aside>
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar />
         <div className="relative min-h-0 flex-1 overflow-hidden">{children}</div>
       </main>
-      {/* sidebar da direita: só no dashboard; desliza para dentro/fora ao trocar de rota */}
-      <aside
-        aria-hidden={!onDashboard}
-        inert={!onDashboard}
-        className={`h-full flex-none overflow-hidden bg-[var(--mantine-color-dark-8)] transition-[width,border-color] duration-300 ease-out ${onDashboard ? 'w-[118px] border-l border-[var(--mantine-color-dark-5)]' : 'w-0 border-l border-transparent'}`}
-      >
-        <div className={`h-full w-[118px] transition-transform duration-300 ease-out ${onDashboard ? 'translate-x-0' : 'translate-x-full'}`}>
-          <DashboardNav />
-        </div>
-      </aside>
       <GuidedTour />
     </div>
   )

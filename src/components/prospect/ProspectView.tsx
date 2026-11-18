@@ -1,14 +1,14 @@
 'use client'
 
-import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { Group as PanelGroup, Panel, useDefaultLayout } from 'react-resizable-panels'
 import { Handle, panelStorage } from '@/lib/panelStorage'
 import { Rich } from '../Rich'
-import { ActionIcon, Alert, Badge, Button, Card, Divider, Group, Input, Modal, ScrollArea, SegmentedControl, Stack, Switch, Text, TextInput, Textarea, Title, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Card, Divider, Group, Input, Modal, ScrollArea, SegmentedControl, Stack, Text, TextInput, Textarea, Title, Tooltip } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
 import { notifications } from '@mantine/notifications'
-import { IconDownload, IconScale, IconInfoCircle, IconPlus, IconReceipt2, IconRefresh, IconSend, IconShoppingCart, IconSparkles, IconTargetArrow, IconX, type IconProps } from '@tabler/icons-react'
+import { IconDownload, IconInfoCircle, IconPlus, IconRefresh, IconSend, IconSparkles, IconX } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { MANUAL_KINDS, MANUAL_TONES, type ManualKind, type ManualTone } from '@shared/types'
 import { pickField } from '@shared/opening'
@@ -16,8 +16,6 @@ import { api } from '@/lib/api'
 import { useAgents, useConversation, useDashboard, useMe } from '@/lib/queries'
 import { useUi } from '@/lib/store'
 import { ChatPanel } from '../dashboard/ChatPanel'
-import { NavPill } from '../shell/NavPill'
-import { Tile } from '../shell/Tile'
 
 const fail = (e: unknown) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
 
@@ -260,25 +258,15 @@ function Wrap({ compact, layout, live, children }: { compact: boolean; layout: R
   )
 }
 
-const KIND_ICON: Record<ManualKind, ComponentType<IconProps>> = { sdr: IconTargetArrow, cobranca: IconReceipt2, negociacao: IconScale, venda: IconShoppingCart }
-const KIND_CAPTION: Record<ManualKind, string> = { sdr: 'SDR', cobranca: 'Cobrança', negociacao: 'Negociação', venda: 'Venda' }
-
-/** Finalidade em blocos (mesma peça e pílula elástica da sidebar) */
-function KindPicker({ value, onChange, disabled }: { value: ManualKind; onChange: (k: ManualKind) => void; disabled?: boolean }) {
-  const wrap = useRef<HTMLDivElement>(null)
-  return (
-    <div ref={wrap} role="radiogroup" aria-label="Finalidade" className="relative grid grid-cols-4 gap-1 rounded-md border border-[var(--mantine-color-dark-5)] p-1">
-      <NavPill wrap={wrap} activeKey={value} />
-      {MANUAL_KINDS.map((k) => {
-        const Icon = KIND_ICON[k.value]
-        return (
-          <Tile key={k.value} navKey={k.value} label={k.label} caption={KIND_CAPTION[k.value]} active={value === k.value} onClick={() => onChange(k.value)} disabled={disabled} tip="top">
-            <Icon size={22} stroke={1.7} />
-          </Tile>
-        )
-      })}
-    </div>
-  )
+/** máscara de telefone BR enquanto digita: (41) 99999-0000; com DDI 55 (13 dígitos): +55 (41) 99999-0000 */
+const maskPhone = (v: string) => {
+  let d = v.replace(/\D/g, '')
+  const ddi = d.length > 11 && d.startsWith('55')
+  if (ddi) d = d.slice(2)
+  d = d.slice(0, 11)
+  if (!d) return ''
+  const body = d.length <= 2 ? `(${d}` : `(${d.slice(0, 2)}) ${d.slice(2, d.length > 10 ? 7 : 6)}${d.length > (d.length > 10 ? 7 : 6) ? `-${d.slice(d.length > 10 ? 7 : 6)}` : ''}`
+  return ddi ? `+55 ${body}` : body
 }
 
 /** Prospecção manual: formulário que, ao iniciar, desliza para uma coluna (4/12) e abre o acompanhamento (8/12) */
@@ -291,11 +279,12 @@ export function ProspectView() {
   const [name, setName] = useState('')
   const [agentId, setAgentId] = useState<string | null>(null)
   const [company, setCompany] = useState('')
-  const [kind, setKind] = useState<ManualKind>('sdr')
-  const [tone, setTone] = useState<ManualTone>('conversacional')
-  const [instruction, setInstruction] = useState<string>(MANUAL_KINDS[0].instruction)
-  const [opening, setOpening] = useState('')
-  const [confirmId, setConfirmId] = useState(false)
+  // finalidade, tom, instrução, abertura e confirmação de identidade vêm do agente: aqui vão só os padrões
+  const kind: ManualKind = 'sdr'
+  const tone: ManualTone = 'conversacional'
+  const instruction = MANUAL_KINDS[0].instruction
+  const opening = ''
+  const confirmId = false
   // dados da abertura padrão: vêm do card importado ou são digitados aqui
   const [vars, setVars] = useState({ empresa: '', audiencia: '', responsavel: '' })
   const [sending, setSending] = useState(false)
@@ -325,7 +314,7 @@ export function ProspectView() {
   }, [agents, instances, agentId])
 
   useEffect(() => {
-    if (agent && !card?.company) setCompany(agent.company)
+    if (agent) setCompany(agent.company)
   }, [agent?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // a conversa só existe depois que o contato sai: acompanha até aparecer e abre no chat
@@ -340,11 +329,6 @@ export function ProspectView() {
     if (conversationId) select(conversationId)
   }, [conversationId, select])
 
-  const pickKind = (k: ManualKind) => {
-    setKind(k)
-    setInstruction(MANUAL_KINDS.find((x) => x.value === k)!.instruction)
-  }
-
   if (me && !me.admin && !me.canTakeover) return <Alert m="md" color="yellow">Você não tem permissão para iniciar prospecções.</Alert>
 
   const importCard = async () => {
@@ -352,10 +336,9 @@ export function ProspectView() {
     try {
       const c = await api<ImportedCard>('/bitrix/card', { body: { entity: cardEntity, id: cardId.trim() } })
       setCard(c)
-      if (c.phone) setPhone(c.phone)
+      if (c.phone) setPhone(maskPhone(c.phone))
       if (c.name) setName(c.name)
-      if (c.company) setCompany(c.company)
-      setVars({ empresa: pickField(c.fields, 'empresa'), audiencia: pickField(c.fields, 'audiencia'), responsavel: pickField(c.fields, 'responsavel') })
+      setVars({ empresa: pickField(c.fields, 'empresa'), audiencia: pickField(c.fields, 'audiencia'), responsavel: '' })
       notifications.show({ color: 'teal', message: `Card importado: ${Object.keys(c.fields).length} informações${c.phone ? '' : ' (sem telefone: digite o número)'}.` })
     } catch (e) {
       fail(e)
@@ -451,40 +434,13 @@ export function ProspectView() {
             </Card>
 
             <div className={`grid items-start gap-4 ${cols}`}>
-              <TextInput label={L('Número (WhatsApp)', 'Telefone do cliente com DDD. O contato sai pelo número do agente escolhido.')} placeholder="(41) 99999-0000" value={phone} onChange={(e) => setPhone(e.currentTarget.value)} required disabled={lock} />
-              <TextInput label={L('Nome do cliente', 'Como a IA vai tratar o cliente. Opcional.')} placeholder="Opcional" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={lock} />
+              <TextInput label={L('Número (WhatsApp)', 'Telefone do cliente com DDD. O contato sai pelo número do agente escolhido.')} placeholder="(41) 99999-0000" value={phone} onChange={(e) => setPhone(maskPhone(e.currentTarget.value))} required disabled={lock} />
+              <TextInput label={L('Nome do cliente', 'Como a IA vai tratar o cliente. Opcional.')} placeholder="Opcional" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={lock || !!card?.name} />
             </div>
             <div className={`grid items-start gap-4 ${cols}`}>
               <OptionPicker forceSelect label={L('Agente', 'Quem conduz a conversa: identidade, documentos de treinamento e número de envio vêm do agente.')} placeholder="Escolha o agente" data={agents.map((a) => { const n = agentNumbers(a.id); return { value: a.id, label: `${a.label} · ${n.total ? `${n.online}/${n.total} conectado${n.total === 1 ? '' : 's'}` : 'sem número'}`, disabled: n.total === 0 } })} value={agentId} onChange={setAgentId} required allowDeselect={false} disabled={lock} error={agentInfo && agentInfo.total > 0 && agentInfo.online === 0 ? 'Nenhum número deste agente está conectado agora: o contato espera na fila até um conectar.' : undefined} nothingFoundMessage="Nenhum agente criado" />
-              <TextInput label={L('Empresa', 'Empresa citada nesta conversa. Vem do agente, mas você pode trocar só para este contato.')} placeholder="Vem do agente (editável)" value={company} onChange={(e) => setCompany(e.currentTarget.value)} disabled={lock} />
+              <TextInput label={L('Empresa', 'Empresa citada nesta conversa. Sempre a empresa do agente escolhido.')} placeholder="Vem do agente" value={company} readOnly disabled />
             </div>
-            <div className={`grid items-start gap-4 ${cols}`}>
-              <TextInput label={L('Advogado(a) responsável', 'Aparece depois do escritório na abertura padrão: “Sou advogada do escritório X (Dr. Fulano)”.')} placeholder="Ex.: Dr. Bruno Durão" value={vars.responsavel} onChange={(e) => { const v = e.currentTarget.value; setVars((p) => ({ ...p, responsavel: v })) }} disabled={lock} />
-            </div>
-            <div>
-              <Text size="sm" fw={500} className="mb-[5px]">
-                {L('Finalidade', 'Objetivo do contato. Ao trocar, a instrução abaixo é preenchida com um texto pronto.')}
-              </Text>
-              <KindPicker value={kind} onChange={pickKind} disabled={lock} />
-            </div>
-            <OptionPicker forceSelect label={L('Tom', 'Jeito de falar da IA. Vale para a conversa e para as orientações que você der durante ela.')} data={MANUAL_TONES.map((t) => ({ value: t.value, label: t.label }))} value={tone} onChange={(v) => v && setTone(v as ManualTone)} />
-            <Textarea label={L('Instrução', 'O que a IA deve fazer neste contato. Use {{campo}} para citar informações do card importado.')} description="Pré-definida pela finalidade; edite à vontade. Use {{campo}} para citar dados do card." autosize minRows={compact ? 3 : 4} maxRows={10} value={instruction} onChange={(e) => setInstruction(e.currentTarget.value)} disabled={lock} />
-            <Switch
-              checked={confirmId}
-              onChange={(e) => setConfirmId(e.currentTarget.checked)}
-              disabled={lock}
-              label={L('Confirmar identidade antes (Sim/Não)', 'A 1ª mensagem pergunta “Estou falando com [nome]? Responda Sim ou Não” (texto do agente, em Agentes → Mensagens). Só depois do “Sim” o agente entra no assunto. Desligado: a IA já abre direto no assunto.')}
-            />
-            <Textarea
-              label={L('Como abrir a conversa (opcional)', 'Orientação para a IA sobre a 1ª mensagem (ex.: “apresente-se como especialista do caso e cite o prazo”). Isto NÃO é o texto enviado: a IA escreve a mensagem com as próprias palavras, no tom escolhido. O pedido de confirmação vem do texto configurado no agente.')}
-              placeholder="Ex.: apresente-se como o advogado responsável e mencione a audiência"
-              autosize
-              minRows={2}
-              maxRows={5}
-              value={opening}
-              onChange={(e) => setOpening(e.currentTarget.value)}
-              disabled={lock || confirmId}
-            />
             {!live && (
               <Group justify="flex-end">
                 <Button leftSection={<IconSend size={16} />} onClick={start} loading={sending} disabled={!phone.trim() || !agentId}>

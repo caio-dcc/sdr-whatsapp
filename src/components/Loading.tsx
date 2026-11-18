@@ -11,7 +11,7 @@ export function Loading({ label, size = 'md', fill = false }: { label?: string; 
     <div role="status" className={`flex w-full flex-col items-center justify-center gap-2 py-6${fill ? ' h-full min-h-40' : ''}`}>
       {fill ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src="/brand/simbolo-loading-transparente-escuro.svg" alt="Carregando" width={96} height={96} />
+        <img src="/brand/whatsapp.svg" alt="Carregando" width={96} height={96} />
       ) : (
         <Loader size={size} />
       )}

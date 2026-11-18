@@ -1,4 +1,4 @@
-import type { OutcomeKind, ReportData } from '@shared/types'
+import type { OutcomeKind, Outcome, ReportData, ReportProspectRow, Triage } from '@shared/types'
 import { OUTCOME_KIND_LABEL } from '@shared/types'
 import { all, get } from './db'
 
@@ -43,6 +43,31 @@ export function buildReport(from: number, to: number, instanceId?: string): Repo
     from, to, from, to, from, to, from, to, from, to, ...ip,
   ).map((r) => ({ instanceId: r.id, label: r.label, phone: r.phone, contacted: r.contacted, replied: r.replied, success: r.success, failed: r.failed, messagesOut: r.messages_out, banned: r.status === 'logged_out' }))
 
+  const prospects: ReportProspectRow[] = all<any>(
+    `SELECT c.id, a.label AS agent_label, i.label AS instance_label, i.phone AS from_phone, l.name AS lead_name, l.phone AS lead_phone,
+      c.outcome, c.outcome_kind, c.created_at, c.triage, c.hostility, c.understanding, c.reception, c.temperature, c.avg_reply_sec
+     FROM conversations c
+     JOIN leads l ON l.id = c.lead_id
+     LEFT JOIN instances i ON i.id = c.instance_id
+     LEFT JOIN agents a ON a.id = i.agent_id
+     WHERE c.imported = 0 AND c.created_at >= ? AND c.created_at < ?${inst}
+     ORDER BY c.created_at DESC`,
+    from, to, ...ip,
+  ).map((r) => ({
+    conversationId: r.id,
+    agentLabel: r.agent_label,
+    instanceLabel: r.instance_label,
+    fromPhone: r.from_phone,
+    leadName: r.lead_name,
+    leadPhone: r.lead_phone,
+    outcome: r.outcome as Outcome | null,
+    outcomeKind: r.outcome_kind as OutcomeKind | null,
+    createdAt: r.created_at,
+    traits: r.triage
+      ? { hostility: r.hostility ?? 0, understanding: r.understanding ?? 5, reception: r.reception ?? 5, temperature: r.temperature ?? 5, avgReplySeconds: r.avg_reply_sec ?? null, triage: r.triage as Triage }
+      : null,
+  }))
+
   const finished = success + failed
   return {
     from,
@@ -66,5 +91,6 @@ export function buildReport(from: number, to: number, instanceId?: string): Repo
     failures,
     daily,
     byInstance,
+    prospects,
   }
 }

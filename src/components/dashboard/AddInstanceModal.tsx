@@ -10,12 +10,26 @@ import { api } from '@/lib/api'
 import { qk, useAgents } from '@/lib/queries'
 import { QrModal } from './QrModal'
 
+/** máscara +DDI (DD) 9XXXX-XXXX enquanto digita (DDI de 2 dígitos, ex.: 55) */
+const maskPhone = (v: string) => {
+  const d = v.replace(/\D/g, '').slice(0, 13)
+  if (!d) return ''
+  let out = `+${d.slice(0, 2)}`
+  if (d.length > 2) out += ` (${d.slice(2, 4)}`
+  if (d.length >= 4) out += ')'
+  if (d.length > 4) out += ` ${d.slice(4, d.length > 12 ? 9 : 8)}`
+  if (d.length > (d.length > 12 ? 9 : 8)) out += `-${d.slice(d.length > 12 ? 9 : 8)}`
+  return out
+}
+
 /** "Nova conexão de WhatsApp": nome + agente; ao criar, abre o QR code. Usado no quadrante de Conexões e na sidebar da direita. */
 export function AddInstanceModal({ opened, onClose, agentId }: { opened: boolean; onClose: () => void; agentId?: string }) {
   const qc = useQueryClient()
   const { data: agents = [] } = useAgents()
   const [agent, setAgent] = useState<string | null>(null)
   const [label, setLabel] = useState('')
+  const [phone, setPhone] = useState('')
+  const [qrPhone, setQrPhone] = useState('')
   const [qrId, setQrId] = useState<string | null>(null)
   useEffect(() => {
     // aberto a partir de um agente: já vem escolhido; senão, o primeiro
@@ -27,7 +41,9 @@ export function AddInstanceModal({ opened, onClose, agentId }: { opened: boolean
       const inst = await api<Instance>('/instances', { body: { label, agentId: agent ?? agents[0]?.id } })
       await qc.invalidateQueries({ queryKey: qk.dashboard })
       onClose()
+      setQrPhone(phone.replace(/\D/g, ''))
       setLabel('')
+      setPhone('')
       setQrId(inst.id)
     } catch (e) {
       notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
@@ -39,16 +55,17 @@ export function AddInstanceModal({ opened, onClose, agentId }: { opened: boolean
       <Modal opened={opened} onClose={onClose} title="Nova conexão de WhatsApp" centered size="sm">
         <Stack>
           <TextInput label="Nome da conexão" placeholder="Ex.: Comercial 01" value={label} onChange={(e) => setLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && label.trim() && create()} />
+          <TextInput label="Número do WhatsApp (opcional)" description="Com DDI e DDD. Informado, gera o código de pareamento para conectar sem QR code." placeholder="+55 (11) 99999-9999" inputMode="numeric" value={phone} onChange={(e) => setPhone(maskPhone(e.currentTarget.value))} />
           <OptionPicker forceSelect label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agents.map((a) => ({ value: a.id, label: a.label }))} value={agent} onChange={setAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
           <Text size="xs" c="dimmed">
-            Depois de criar, vincule o número pelo QR code (WhatsApp → Aparelhos conectados) ou por código de pareamento.
+            Ao criar, abre a tela para conectar: código de pareamento (se informou o número) ou QR code (WhatsApp → Aparelhos conectados).
           </Text>
-          <Button onClick={create} disabled={!label.trim() || !(agent ?? agents[0]?.id)}>
+          <Button onClick={create} disabled={!label.trim() || !(agent ?? agents[0]?.id) || (phone.trim() !== '' && phone.replace(/\D/g, '').length < 10)}>
             Criar e vincular
           </Button>
         </Stack>
       </Modal>
-      <QrModal instanceId={qrId} onClose={() => setQrId(null)} />
+      <QrModal instanceId={qrId} initialPhone={qrPhone} onClose={() => setQrId(null)} />
     </>
   )
 }

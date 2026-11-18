@@ -22,7 +22,7 @@ const Cell = memo(function Cell({ day, inMonth, today, selected, items, onPick }
     <button
       type="button"
       onClick={() => onPick(day)}
-      className="flex min-h-[78px] flex-col gap-1 rounded-md border p-1.5 text-left"
+      className="flex min-h-[51px] flex-col gap-1 rounded-md border p-1.5 text-left"
       style={{
         opacity: inMonth ? 1 : 0.4,
         borderColor: selected ? 'var(--mantine-primary-color-filled)' : 'var(--mantine-color-dark-5)',
@@ -95,6 +95,8 @@ export function CalendarView() {
   return (
     <div className="scroll-thin flex h-full flex-col gap-3 overflow-auto p-4 lg:flex-row">
       <Stack className="min-w-0 flex-[3]" gap="sm">
+        {/* calendário 35% menor (largura e altura das células) */}
+        <Stack gap="sm" className="w-[65%] min-w-[460px] max-w-full">
         <Group justify="space-between">
           <Group gap="xs">
             <Title order={3} className="first-letter:uppercase">
@@ -126,6 +128,7 @@ export function CalendarView() {
             return <Cell key={k} day={k} inMonth={d.month() === month.month()} today={k === today} selected={k === selected} items={byDay.get(k) ?? []} onPick={setSelected} />
           })}
         </div>
+        </Stack>
         <PerformancePanel />
       </Stack>
 

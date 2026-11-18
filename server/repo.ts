@@ -786,10 +786,18 @@ export const messageExists = (waId: string) => !!get('SELECT 1 FROM messages WHE
 export const listMessages = (conversationId: string, limit = 300): Message[] =>
   all('SELECT * FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?) ORDER BY ts', conversationId, limit).map(toMsg)
 
+/** o banco guarda só as primeiras N mensagens de cada conversa, em texto compacto (espaços colapsados, truncado) */
+export const MAX_STORED_MESSAGES = 20
+const MAX_STORED_TEXT = 300
+const compactText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, MAX_STORED_TEXT)
+const storedCount = (conversationId: string) => get<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?', conversationId)?.n ?? 0
+
 export function addMessage(m: { conversationId: string; direction: 'in' | 'out'; author: MessageAuthor; kind?: Message['kind']; text: string; waId?: string | null; ts?: number; media?: MediaDesc | null }) {
   const id = uid()
   const ts = m.ts ?? now()
-  run('INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, m.conversationId, m.direction, m.author, m.kind ?? 'text', m.text, m.waId ?? null, ts, m.media ? JSON.stringify(m.media) : null)
+  // além da 20ª mensagem não grava o texto; o resto (última atividade, não lidas) continua sendo atualizado abaixo
+  if (storedCount(m.conversationId) < MAX_STORED_MESSAGES)
+    run('INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, m.conversationId, m.direction, m.author, m.kind ?? 'text', compactText(m.text), m.waId ?? null, ts, m.media ? JSON.stringify(m.media) : null)
   if (m.author !== 'system') {
     const preview = (m.kind && m.kind !== 'text' && !m.text ? `[${m.kind}]` : m.text).replace(/\s+/g, ' ').slice(0, 140)
     run('UPDATE conversations SET last_message_at = ?, last_message_preview = ?, unread = CASE WHEN ? = \'in\' THEN unread + 1 ELSE unread END WHERE id = ?', ts, preview, m.direction, m.conversationId)
@@ -864,9 +872,12 @@ export function importChats(instanceId: string, chats: HistoryChat[]) {
       }
       const have = new Set(all<{ wa_id: string }>('SELECT wa_id FROM messages WHERE conversation_id = ? AND wa_id IS NOT NULL', convId).map((r) => r.wa_id))
       let last: (typeof msgs)[number] | undefined
+      let stored = storedCount(convId)
       for (const m of msgs) {
+        if (stored >= MAX_STORED_MESSAGES) break
         if (have.has(m.waId)) continue
         have.add(m.waId)
+        stored++
         run(
           'INSERT INTO messages (id, conversation_id, direction, author, kind, text, wa_id, ts, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           uid(),
@@ -874,7 +885,7 @@ export function importChats(instanceId: string, chats: HistoryChat[]) {
           m.fromMe ? 'out' : 'in',
           m.fromMe ? 'human' : 'lead',
           m.kind,
-          m.text,
+          compactText(m.text),
           m.waId,
           m.ts,
           m.media ? JSON.stringify(m.media) : null,

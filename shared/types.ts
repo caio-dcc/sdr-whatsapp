@@ -550,6 +550,22 @@ export interface ReportData {
   failures: { kind: OutcomeKind; label: string; count: number }[]
   daily: { day: string; contacted: number; success: number; failed: number }[]
   byInstance: { instanceId: string; label: string; phone: string | null; contacted: number; replied: number; success: number; failed: number; messagesOut: number; banned: boolean }[]
+  /** uma linha por número prospectado no período (para a tabela detalhada do relatório) */
+  prospects: ReportProspectRow[]
+}
+
+export interface ReportProspectRow {
+  conversationId: string
+  agentLabel: string | null
+  instanceLabel: string | null
+  fromPhone: string | null
+  leadName: string | null
+  leadPhone: string
+  outcome: Outcome | null
+  outcomeKind: OutcomeKind | null
+  createdAt: number
+  /** tom da conversa (temperatura: 0 frio a 10 quente) e do cliente (10 - hostilidade: 0 agressivo a 10 cordial); null = ainda sem triagem */
+  traits: ConversationTraits | null
 }
 
 /* ------------------------------ desempenho (calendário) ------------------------------ */

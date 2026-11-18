@@ -1,16 +1,45 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Alert, Badge, Card, Group, Input, Loader, Progress, SegmentedControl, SimpleGrid, Stack, Table, Text, Title } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Card, Drawer, Group, Input, Loader, SegmentedControl, SimpleGrid, Stack, Table, Text, Title, Tooltip } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
 import { BarChart } from '@mantine/charts'
 import { DatePickerInput, type DatesRangeValue } from '@mantine/dates'
-import { IconCalendar } from '@tabler/icons-react'
+import { IconCalendar, IconMessageCircle } from '@tabler/icons-react'
+import type { ReportProspectRow } from '@shared/types'
+import { OUTCOME_KIND_LABEL } from '@shared/types'
 import { dayjs } from '@/lib/format'
 import { phoneFmt } from '@/lib/format'
 import { useDashboard, useMe, useReport } from '@/lib/queries'
+import { useUi } from '@/lib/store'
+import { ChatPanel } from '@/components/dashboard/ChatPanel'
 
 const pct = (n: number) => `${Math.round(n * 100)}%`
+
+/** verde (bom) → amarelo → vermelho (ruim); `v` já na escala "quanto maior, melhor" */
+const toneColor = (v: number) => (v >= 7 ? 'teal' : v >= 4 ? 'yellow' : 'red')
+
+function ToneBadge({ label, value, hint }: { label: string; value: number | null; hint: string }) {
+  if (value == null) return <Text size="xs" c="dimmed">—</Text>
+  return (
+    <Tooltip label={hint} openDelay={300}>
+      <Badge size="xs" variant="light" color={toneColor(value)}>
+        {label} {value}/10
+      </Badge>
+    </Tooltip>
+  )
+}
+
+function OutcomeCell({ row }: { row: ReportProspectRow }) {
+  if (!row.outcome) return <Badge size="xs" color="blue" variant="light">Em andamento</Badge>
+  const ok = row.outcome === 'success'
+  return (
+    <Badge size="xs" color={ok ? 'teal' : 'red'}>
+      {ok ? 'Concluída' : 'Falha'}
+      {row.outcomeKind ? ` · ${OUTCOME_KIND_LABEL[row.outcomeKind]}` : ''}
+    </Badge>
+  )
+}
 
 function Kpi({ label, value, hint, color }: { label: string; value: string | number; hint?: string; color?: string }) {
   return (
@@ -51,13 +80,18 @@ export function ReportView() {
     })?.value ?? ''
   const [instanceId, setInstanceId] = useState<string | null>(null)
   const { data: instances = [] } = useDashboard((d) => d.instances)
+  const select = useUi((s) => s.select)
+  const [chatOpen, setChatOpen] = useState(false)
+  const openConv = (id: string) => {
+    select(id)
+    setChatOpen(true)
+  }
   const from = range[0] ? dayjs(range[0]).startOf('day').valueOf() : 0
   const to = range[1] ? dayjs(range[1]).endOf('day').valueOf() : 0
   const ready = !!range[0] && !!range[1]
   const { data: r, isFetching, error } = useReport(from, to, instanceId ?? undefined, ready && !!me?.canViewReports)
 
   const chart = useMemo(() => (r?.daily ?? []).map((d) => ({ dia: dayjs(d.day).format('DD/MM'), Prospectadas: d.contacted, Concluídas: d.success, Falhas: d.failed })), [r])
-  const maxFail = Math.max(1, ...(r?.failures ?? []).map((f) => f.count))
 
   if (me && !me.canViewReports) return <Alert m="md" color="yellow">Você não tem permissão para ver relatórios.</Alert>
 
@@ -123,79 +157,73 @@ export function ReportView() {
               )}
             </Card>
 
-            <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm">
-              <Card withBorder padding="md" radius="md">
-                <Text fw={600} mb="xs">
-                  Por que falharam
-                </Text>
-                <Stack gap={8}>
-                  {r.failures.length ? (
-                    r.failures.map((f) => (
-                      <div key={f.kind}>
-                        <Group justify="space-between">
-                          <Text size="sm">{f.label}</Text>
-                          <Text size="sm" fw={600}>
-                            {f.count}
+            <Card withBorder padding="md" radius="md">
+              <Text fw={600} mb="xs">
+                Números prospectados
+              </Text>
+              <Table.ScrollContainer minWidth={760}>
+                <Table verticalSpacing={6} fz="sm">
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Agente</Table.Th>
+                      <Table.Th>Número do agente</Table.Th>
+                      <Table.Th>Número prospectado</Table.Th>
+                      <Table.Th>Desfecho</Table.Th>
+                      <Table.Th>Tom da conversa</Table.Th>
+                      <Table.Th>Tom do cliente</Table.Th>
+                      <Table.Th ta="center">Conversa</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {r.prospects.map((row) => (
+                      <Table.Tr key={row.conversationId}>
+                        <Table.Td>{row.agentLabel ?? '—'}</Table.Td>
+                        <Table.Td>
+                          <Text size="sm">{row.instanceLabel ?? '—'}</Text>
+                          <Text size="xs" c="dimmed">
+                            {phoneFmt(row.fromPhone)}
                           </Text>
-                        </Group>
-                        <Progress value={(f.count / maxFail) * 100} color="red" size="sm" />
-                      </div>
-                    ))
-                  ) : (
-                    <Text size="sm" c="dimmed">
-                      Nenhuma falha no período.
-                    </Text>
-                  )}
-                </Stack>
-              </Card>
-
-              <Card withBorder padding="md" radius="md">
-                <Text fw={600} mb="xs">
-                  Por número (instância)
-                </Text>
-                <Table.ScrollContainer minWidth={420}>
-                  <Table verticalSpacing={4} fz="sm">
-                    <Table.Thead>
-                      <Table.Tr>
-                        <Table.Th>Número</Table.Th>
-                        <Table.Th ta="right">Prosp.</Table.Th>
-                        <Table.Th ta="right">Resp.</Table.Th>
-                        <Table.Th ta="right">Concl.</Table.Th>
-                        <Table.Th ta="right">Falhas</Table.Th>
-                        <Table.Th ta="right">Msgs</Table.Th>
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="sm">{row.leadName ?? 'Sem nome'}</Text>
+                          <Text size="xs" c="dimmed">
+                            {phoneFmt(row.leadPhone)}
+                          </Text>
+                        </Table.Td>
+                        <Table.Td>
+                          <OutcomeCell row={row} />
+                        </Table.Td>
+                        <Table.Td>
+                          <ToneBadge label="Temp." value={row.traits?.temperature ?? null} hint="Temperatura: 0 = frio (sem interesse) a 10 = quente (pronto para avançar)." />
+                        </Table.Td>
+                        <Table.Td>
+                          <ToneBadge label="Tom" value={row.traits ? 10 - row.traits.hostility : null} hint="Tom de voz do cliente: 0 = agressivo a 10 = cordial." />
+                        </Table.Td>
+                        <Table.Td ta="center">
+                          <Tooltip label="Ver a conversa" openDelay={300}>
+                            <ActionIcon variant="subtle" color="gray" onClick={() => openConv(row.conversationId)} aria-label="Ver a conversa">
+                              <IconMessageCircle size={16} />
+                            </ActionIcon>
+                          </Tooltip>
+                        </Table.Td>
                       </Table.Tr>
-                    </Table.Thead>
-                    <Table.Tbody>
-                      {r.byInstance.map((i) => (
-                        <Table.Tr key={i.instanceId}>
-                          <Table.Td>
-                            <Group gap={6} wrap="nowrap">
-                              <div>
-                                <Text size="sm" fw={600}>
-                                  {i.label}
-                                </Text>
-                                <Text size="xs" c="dimmed">
-                                  {phoneFmt(i.phone)}
-                                </Text>
-                              </div>
-                              {i.banned && <Badge size="xs" color="red">caiu</Badge>}
-                            </Group>
-                          </Table.Td>
-                          <Table.Td ta="right">{i.contacted}</Table.Td>
-                          <Table.Td ta="right">{i.replied}</Table.Td>
-                          <Table.Td ta="right" c="teal.4">{i.success}</Table.Td>
-                          <Table.Td ta="right" c="red.4">{i.failed}</Table.Td>
-                          <Table.Td ta="right">{i.messagesOut}</Table.Td>
-                        </Table.Tr>
-                      ))}
-                    </Table.Tbody>
-                  </Table>
-                </Table.ScrollContainer>
-              </Card>
-            </SimpleGrid>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Table.ScrollContainer>
+              {r.prospects.length === 0 && (
+                <Text size="sm" c="dimmed" ta="center" py="md">
+                  Nenhum número prospectado no período.
+                </Text>
+              )}
+            </Card>
           </>
         )}
       </Stack>
+
+      <Drawer opened={chatOpen} onClose={() => setChatOpen(false)} position="right" size="lg" padding={0} withCloseButton title="Conversa" styles={{ body: { height: 'calc(100% - 60px)' } }}>
+        <ChatPanel />
+      </Drawer>
     </div>
   )
 }

@@ -9,11 +9,28 @@ import { useDashboard } from '@/lib/queries'
 import { StatusBadge } from './common'
 
 /** vincula um número: QR code (atualiza sozinho pelo tempo real) ou código de pareamento de 8 dígitos */
-export function QrModal({ instanceId, onClose }: { instanceId: string | null; onClose: () => void }) {
+export function QrModal({ instanceId, onClose, initialPhone }: { instanceId: string | null; onClose: () => void; initialPhone?: string }) {
   const { data: inst } = useDashboard((d) => d.instances.find((i) => i.id === instanceId))
   const [phone, setPhone] = useState('')
   const [busy, setBusy] = useState(false)
   const [tab, setTab] = useState('qr')
+
+  // criada com número informado: já abre na aba do código e gera o código de pareamento
+  useEffect(() => {
+    if (!instanceId) return
+    const d = (initialPhone ?? '').replace(/\D/g, '')
+    if (d.length < 10) {
+      setTab('qr')
+      return
+    }
+    setTab('code')
+    setPhone(d)
+    setBusy(true)
+    api(`/instances/${instanceId}/pair`, { body: { phone: d } })
+      .catch((e) => notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) }))
+      .finally(() => setBusy(false))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instanceId])
 
   // conectou: fecha sozinho
   useEffect(() => {

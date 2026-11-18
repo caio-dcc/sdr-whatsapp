@@ -138,7 +138,7 @@ function InstanceAccordion({ list, selected, forceOpen }: { list: Conversation[]
   // com busca ativa, abre tudo para mostrar o que foi achado
   const value = forceOpen ? groups.map((g) => g.key) : open
   return (
-    <Accordion multiple variant="separated" radius="sm" value={value} onChange={setOpen} chevronPosition="left" className="p-1.5">
+    <Accordion multiple variant="separated" radius="sm" value={value} onChange={setOpen} chevronPosition="left" className="p-1.5" styles={{ item: { borderColor: 'transparent' } }}>
       {groups.map((g) => (
         <Accordion.Item key={g.key} value={g.key}>
           <Accordion.Control>
