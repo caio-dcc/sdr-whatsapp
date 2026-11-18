@@ -9,12 +9,17 @@ export class ApiError extends Error {
 }
 
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
-    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    credentials: 'same-origin',
-  })
+  let res: Response
+  try {
+    res = await fetch(`/api${path}`, {
+      method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
+      headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      credentials: 'same-origin',
+    })
+  } catch {
+    throw new ApiError('O sistema está indisponível no momento. Tente novamente em instantes.', 0)
+  }
   const text = await res.text()
   let data: unknown = null
   try {
@@ -23,7 +28,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     data = null
   }
   if (!res.ok) {
-    const msg = (data as { error?: string } | null)?.error ?? (res.status >= 500 ? 'Servidor indisponível. Ele está rodando? (npm run dev)' : `Erro ${res.status}`)
+    const msg = (data as { error?: string } | null)?.error ?? (res.status >= 500 ? 'O sistema está indisponível no momento. Tente novamente em instantes.' : 'Não foi possível concluir essa ação. Tente novamente.')
     throw new ApiError(msg, res.status)
   }
   return data as T

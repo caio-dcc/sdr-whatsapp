@@ -203,7 +203,8 @@ api.get('/messages/:id/media', async (req, res) => {
   try {
     m = await fileOf(String(req.params.id))
   } catch (e) {
-    throw new HttpError(404, `Mídia indisponível (pode ter expirado no WhatsApp): ${errMsg(e)}`)
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw new HttpError(404, 'Este arquivo não está mais disponível.')
   }
   if (!m) throw notFound('Esta mensagem não tem mídia.')
   res.setHeader('Content-Type', m.mimetype)
@@ -239,7 +240,8 @@ api.post('/conversations/:id/book-meeting', takeover, async (req, res) => {
   try {
     res.json(await bookMeetingInBitrix(String(req.params.id), { startTs: b.inicio ? brTs(b.inicio.slice(0, 10), b.inicio.slice(11, 16)) : undefined, by: req.me!.name }))
   } catch (e) {
-    throw bad(errMsg(e))
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw bad('Não foi possível agendar a reunião. Tente novamente.')
   }
 })
 /** vendedores ativos (para escolher no agente quem recebe as reuniões) */
@@ -261,7 +263,8 @@ api.post('/conversations/:id/messages', takeover, async (req, res) => {
   try {
     await sendHuman(String(req.params.id), text, { id: req.me!.id, name: req.me!.name })
   } catch (e) {
-    throw new HttpError(502, `Não foi possível enviar: ${errMsg(e)}`)
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw new HttpError(502, 'Não foi possível enviar a mensagem. Tente novamente.')
   }
   res.json({ ok: true })
 })
@@ -273,7 +276,8 @@ api.post('/conversations/:id/audio', takeover, express.raw({ type: () => true, l
     const { audio, seconds } = await toVoice(body)
     await sendHumanVoice(String(req.params.id), audio, seconds, { id: req.me!.id, name: req.me!.name })
   } catch (e) {
-    throw new HttpError(502, `Não foi possível enviar o áudio: ${errMsg(e)}`)
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw new HttpError(502, 'Não foi possível enviar o áudio. Tente novamente.')
   }
   res.json({ ok: true })
 })
@@ -345,7 +349,8 @@ api.post('/instances/:id/pair', admin, async (req, res) => {
   try {
     res.json({ code: await wa.pairingCode(String(req.params.id), String(req.body?.phone ?? '')) })
   } catch (e) {
-    throw bad(errMsg(e))
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw bad('Não foi possível gerar o código. Confira o número e tente de novo.')
   }
 })
 
@@ -412,7 +417,8 @@ api.post('/dispatch/start', takeover, (req, res) => {
   try {
     res.json({ accepted: startDispatch(b.refs, b.agentId) })
   } catch (e) {
-    throw bad(errMsg(e))
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw bad('Não foi possível iniciar os disparos. Tente novamente.')
   }
 })
 
@@ -422,7 +428,8 @@ api.post('/dispatch/test', takeover, (req, res) => {
   try {
     res.json({ created: startTestDispatch(b.agentId, b.count) })
   } catch (e) {
-    throw bad(errMsg(e))
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw bad('Não foi possível criar a lista de teste. Tente novamente.')
   }
 })
 api.delete('/dispatch/test', takeover, (_req, res) => {
@@ -870,7 +877,8 @@ api.get('/llm/models', admin, async (req, res) => {
   try {
     res.json(await listModels(String(req.query.provider) as Provider))
   } catch (e) {
-    throw bad(errMsg(e))
+    repo.logEvent('api_error', errMsg(e), { level: 'error' })
+    throw bad('Não foi possível obter a lista de modelos. Confira a chave cadastrada e tente novamente.')
   }
 })
 
@@ -880,9 +888,12 @@ api.get('/events', admin, (req, res) => void res.json(all('SELECT * FROM events 
 
 api.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message })
-  if (err instanceof z.ZodError) return void res.status(400).json({ error: `Dados inválidos: ${err.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}` })
+  if (err instanceof z.ZodError) {
+    repo.logEvent('api_error', `Dados inválidos: ${err.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`, { level: 'error' })
+    return void res.status(400).json({ error: 'Há uma ou mais informações preenchidas incorretamente. Confira os campos e tente novamente.' })
+  }
   repo.logEvent('api_error', errMsg(err), { level: 'error' })
-  res.status(500).json({ error: 'Erro interno do servidor.' })
+  res.status(500).json({ error: 'O sistema está indisponível no momento. Tente novamente em instantes.' })
 })
 
 /* ------------------------------ webhook público de leads ------------------------------ */

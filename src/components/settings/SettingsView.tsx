@@ -1,15 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Card, Checkbox, CopyButton, Group, Input, MultiSelect, NumberInput, PasswordInput, SegmentedControl, Stack, Switch, Table, Text, TextInput, Textarea, Title } from '@mantine/core'
+import { useEffect, useState } from 'react'
+import { Alert, Badge, Button, Card, Checkbox, Group, Input, NumberInput, PasswordInput, SegmentedControl, Stack, Switch, Text, TextInput, Title } from '@mantine/core'
 import { OptionPicker } from '@/components/OptionPicker'
-import { notifications } from '@mantine/notifications'
-import { IconCash, IconBuildingBank, IconCheck, IconClockHour4, IconCopy, IconPlugConnected, IconGavel, IconRobot, IconScale, IconUsersGroup } from '@tabler/icons-react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CHAT_MODELS, PROVIDERS, type BitrixPipeline, type BitrixSettings, type PaymentSettings, type BitrixUser, type LegalSettings, type OperationSettings, type Provider } from '@shared/types'
+import { IconCash, IconBuildingBank, IconClockHour4, IconGavel, IconRobot, IconScale } from '@tabler/icons-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { CHAT_MODELS, PROVIDERS, type PaymentSettings, type LegalSettings, type OperationSettings, type Provider } from '@shared/types'
 import { api } from '@/lib/api'
 import { Loading } from '@/components/Loading'
-import { dm, phoneFmt } from '@/lib/format'
 import { qk, useMe, useSettings } from '@/lib/queries'
 import { BitrixTab } from './BitrixTab'
 import { JudgmentTab } from './JudgmentTab'
@@ -263,90 +261,6 @@ function LegalTab({ initial, hasToken }: { initial: LegalSettings; hasToken: boo
   )
 }
 
-/* ------------------------------ leads ------------------------------ */
-
-interface LeadRow {
-  id: string
-  phone: string
-  name: string | null
-  status: string
-  source: string
-  created_at: number
-}
-const LEAD_STATUS: Record<string, string> = { new: 'Aguardando', queued: 'Na fila', contacted: 'Contatado', replied: 'Respondeu', won: 'Sucesso', lost: 'Perdido', opted_out: 'Pediu para parar', invalid: 'Inválido' }
-
-function LeadsTab({ webhook }: { webhook: string }) {
-  const qc = useQueryClient()
-  const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const leads = useQuery({ queryKey: ['leads'], queryFn: () => api<LeadRow[]>('/leads'), refetchInterval: 15_000 })
-  const url = useMemo(() => (webhook.startsWith('http') ? webhook : `${typeof window === 'undefined' ? '' : window.location.origin}${webhook}`), [webhook])
-  const send = async () => {
-    setBusy(true)
-    try {
-      const r = await api<{ created: number; duplicated: number; rejected: number }>('/leads', { body: { text } })
-      ok(`${r.created} lead(s) na fila${r.duplicated ? ` · ${r.duplicated} já existiam` : ''}${r.rejected ? ` · ${r.rejected} linha(s) sem telefone válido` : ''}.`)
-      setText('')
-      await qc.invalidateQueries({ queryKey: ['leads'] })
-      await qc.invalidateQueries({ queryKey: qk.dashboard })
-    } catch (e) {
-      fail(e)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Stack>
-      <Section title="Entrada automática (webhook)" desc="A origem principal é o webhook de saída do Bitrix (aba Bitrix24, mesma URL). Também aceita leads de qualquer sistema: POST JSON com phone/telefone/whatsapp, name/nome e cpf (um objeto, lista ou {leads:[…]}). Cada lead novo entra na fila e é prospectado automaticamente.">
-        <Group wrap="nowrap">
-          <TextInput flex={1} readOnly value={url} />
-          <CopyButton value={url}>
-            {({ copied, copy }) => (
-              <Button variant="light" leftSection={copied ? <IconCheck size={16} /> : <IconCopy size={16} />} onClick={copy}>
-                {copied ? 'Copiado' : 'Copiar'}
-              </Button>
-            )}
-          </CopyButton>
-        </Group>
-      </Section>
-      <Section title="Adicionar leads manualmente" desc="Uma linha por lead: telefone;nome;cpf (nome e CPF opcionais). Ex.: (31) 99999-1234;Maria Souza">
-        <Textarea autosize minRows={4} maxRows={12} value={text} onChange={(e) => setText(e.currentTarget.value)} placeholder={'(31) 99999-1234;Maria Souza\n11988887777;João;529.982.247-25'} />
-        <Group>
-          <Button onClick={send} loading={busy} disabled={!text.trim()}>
-            Enviar para a fila de prospecção
-          </Button>
-        </Group>
-      </Section>
-      <Section title="Últimos leads">
-        <Table.ScrollContainer minWidth={420}>
-          <Table verticalSpacing={4} fz="sm">
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Telefone</Table.Th>
-                <Table.Th>Nome</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th>Origem</Table.Th>
-                <Table.Th>Entrada</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {(leads.data ?? []).slice(0, 50).map((l) => (
-                <Table.Tr key={l.id}>
-                  <Table.Td>{phoneFmt(l.phone)}</Table.Td>
-                  <Table.Td>{l.name ?? '—'}</Table.Td>
-                  <Table.Td>{LEAD_STATUS[l.status] ?? l.status}</Table.Td>
-                  <Table.Td>{l.source}</Table.Td>
-                  <Table.Td>{dm(l.created_at)}</Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </Table.ScrollContainer>
-      </Section>
-    </Stack>
-  )
-}
-
 /* ------------------------------ página ------------------------------ */
 
 export function SettingsView() {
@@ -356,7 +270,7 @@ export function SettingsView() {
   if (me && !me.admin) return <Alert m="md" color="yellow">Somente administradores acessam as configurações.</Alert>
   return (
     <div className="scroll-thin h-full overflow-auto p-4">
-      <Stack maw={980} mx="auto" gap="md">
+      <Stack maw={tab === 'bitrix' ? 1600 : 980} mx="auto" gap="md">
         <Group justify="space-between">
           <Title order={3}>Configurações</Title>
           <Button variant="light" size="compact-sm" onClick={() => useUi.getState().setSetupOpen(true)}>
@@ -374,7 +288,6 @@ export function SettingsView() {
               onChange={setTab}
               data={[
                 { value: 'bitrix', label: <span data-tour="tab-bitrix" className="inline-flex items-center justify-center gap-2 px-2"><IconBuildingBank size={16} />Bitrix24</span> },
-                { value: 'leads', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconUsersGroup size={16} />Leads</span> },
                 { value: 'operacao', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconClockHour4 size={16} />Operação</span> },
                 { value: 'julgamento', label: <span data-tour="tab-julgamento" className="inline-flex items-center justify-center gap-2 px-2"><IconGavel size={16} />Controle de Julgamento</span> },
                 { value: 'ia', label: <span className="inline-flex items-center justify-center gap-2 px-2"><IconRobot size={16} />Modelos de IA</span> },
@@ -383,7 +296,6 @@ export function SettingsView() {
               ]}
             />
             {tab === 'bitrix' && <BitrixTab initial={all.bitrix} hooks={all.hooks} />}
-            {tab === 'leads' && <LeadsTab webhook={all.leadWebhookUrl} />}
             {tab === 'operacao' && <OperationTab initial={all.operation} />}
             {tab === 'julgamento' && <JudgmentTab />}
             {tab === 'ia' && <LlmTab />}
