@@ -35,6 +35,16 @@ for (const n of [n1, n2, n3]) {
 }
 
 describe('agentes e números', () => {
+  it('instância criada sem agente fica pausada até alguém vincular um agente', () => {
+    const inst = repo.createInstance('Número sem dono')
+    assert.equal(inst.agentId, null)
+    assert.equal(inst.agent.enabled, false)
+    repo.patchInstance(inst.id, { agentId: ana.id })
+    assert.equal(repo.getInstance(inst.id)!.agentId, ana.id)
+    assert.equal(repo.getInstance(inst.id)!.agent.enabled, true)
+    repo.deleteInstance(inst.id) // não deixa vazar para os testes seguintes, que contam os números do ana
+  })
+
   it('um agente atende vários números e isso é refletido nas duas pontas', () => {
     assert.deepEqual(repo.getAgent(ana.id)!.instanceIds.sort(), [n1.id, n2.id].sort())
     assert.deepEqual(repo.getAgent(bia.id)!.instanceIds, [n3.id])
@@ -55,21 +65,25 @@ describe('agentes e números', () => {
     repo.patchInstance(n3.id, { agent: { enabled: true } })
   })
 
-  it('todo número tem agente: não dá para tirar, só trocar; órfãos são corrigidos', async () => {
-    // pedido sem agente (ou com agente inexistente) mantém o agente atual
+  it('instância pode ficar sem agente (pausada) e ser vinculada depois; órfãos de agente excluído voltam a ficar sem agente', async () => {
+    // pedido sem agente (undefined) mantém o agente atual; agente inexistente também
     repo.patchInstance(n2.id, { agentId: undefined, label: 'Número 2' })
     assert.equal(repo.getInstance(n2.id)!.agentId, ana.id)
     repo.patchInstance(n2.id, { agentId: 'nao-existe' })
     assert.equal(repo.getInstance(n2.id)!.agentId, ana.id)
+    // agentId: null desvincula de propósito (número fica pausado, sem IA/disparo)
+    repo.patchInstance(n2.id, { agentId: null })
+    assert.equal(repo.getInstance(n2.id)!.agentId, null)
+    assert.equal(repo.getInstance(n2.id)!.agent.enabled, false)
     // trocar para outro agente vale
     repo.patchInstance(n2.id, { agentId: bia.id })
     assert.equal(repo.getInstance(n2.id)!.agentId, bia.id)
     repo.patchInstance(n2.id, { agentId: ana.id })
-    // banco com número sem agente: volta a ter agente
+    // banco com agent_id apontando para agente que foi excluído: fica sem agente (não reatribui a outro)
     const { run } = await import('./db')
-    run('UPDATE instances SET agent_id = NULL WHERE id = ?', n2.id)
+    run('UPDATE instances SET agent_id = ? WHERE id = ?', 'nao-existe-mais', n2.id)
     assert.equal(repo.ensureInstanceAgents(), 1)
-    assert.ok(repo.getInstance(n2.id)!.agentId)
+    assert.equal(repo.getInstance(n2.id)!.agentId, null)
     assert.equal(repo.ensureInstanceAgents(), 0)
     repo.patchInstance(n2.id, { agentId: ana.id })
   })

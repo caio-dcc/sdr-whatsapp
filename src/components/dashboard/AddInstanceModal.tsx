@@ -32,18 +32,19 @@ export function AddInstanceModal({ opened, onClose, agentId }: { opened: boolean
   const [qrPhone, setQrPhone] = useState('')
   const [qrId, setQrId] = useState<string | null>(null)
   useEffect(() => {
-    // aberto a partir de um agente: já vem escolhido; senão, o primeiro
-    if (opened) setAgent((a) => agentId ?? a ?? agents[0]?.id ?? null)
-  }, [opened, agents, agentId])
+    // aberto a partir de um agente: já vem escolhido; senão, sem agente (vincula depois)
+    if (opened) setAgent((a) => agentId ?? a ?? null)
+  }, [opened, agentId])
 
   const create = async () => {
     try {
-      const inst = await api<Instance>('/instances', { body: { label, agentId: agent ?? agents[0]?.id } })
+      const inst = await api<Instance>('/instances', { body: { label, agentId: agent ?? undefined } })
       await qc.invalidateQueries({ queryKey: qk.dashboard })
       onClose()
       setQrPhone(phone.replace(/\D/g, ''))
       setLabel('')
       setPhone('')
+      setAgent(null)
       setQrId(inst.id)
     } catch (e) {
       notifications.show({ color: 'red', message: e instanceof Error ? e.message : String(e) })
@@ -56,12 +57,12 @@ export function AddInstanceModal({ opened, onClose, agentId }: { opened: boolean
         <Stack>
           <TextInput label="Nome da conexão" placeholder="Ex.: Comercial 01" value={label} onChange={(e) => setLabel(e.currentTarget.value)} data-autofocus onKeyDown={(e) => e.key === 'Enter' && label.trim() && create()} />
           <TextInput label="Número do WhatsApp (opcional)" description="Com DDI e DDD. Informado, gera o código de pareamento para conectar sem QR code." placeholder="+55 (11) 99999-9999" inputMode="numeric" value={phone} onChange={(e) => setPhone(maskPhone(e.currentTarget.value))} />
-          <OptionPicker forceSelect label="Agente que atende este número" description="Todo número tem um agente; um agente pode atender vários números." data={agents.map((a) => ({ value: a.id, label: a.label }))} value={agent} onChange={setAgent} allowDeselect={false} placeholder={agents.length ? 'Escolha o agente' : 'Crie um agente primeiro (botão Agentes)'} nothingFoundMessage="Nenhum agente criado" />
+          <OptionPicker forceSelect label="Agente que atende este número (opcional)" description="Pode deixar sem agente agora e vincular depois; um agente pode atender vários números. Sem agente, o número fica conectado mas pausado (sem IA)." data={agents.map((a) => ({ value: a.id, label: a.label }))} value={agent} onChange={setAgent} placeholder={agents.length ? 'Sem agente por enquanto' : 'Nenhum agente criado ainda'} nothingFoundMessage="Nenhum agente criado" clearable />
           <Text size="xs" c="dimmed">
             Ao criar, abre a tela para conectar: código de pareamento (se informou o número) ou QR code (WhatsApp → Aparelhos conectados).
           </Text>
-          <Button onClick={create} disabled={!label.trim() || !(agent ?? agents[0]?.id) || (phone.trim() !== '' && phone.replace(/\D/g, '').length < 10)}>
-            Criar e vincular
+          <Button onClick={create} disabled={!label.trim() || (phone.trim() !== '' && phone.replace(/\D/g, '').length < 10)}>
+            Criar
           </Button>
         </Stack>
       </Modal>

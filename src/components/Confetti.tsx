@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 /** tons da paleta do sistema (brand), lidos das variáveis CSS do Mantine */
@@ -19,6 +19,8 @@ interface P { x: number; y: number; vx: number; vy: number; w: number; h: number
  */
 export function Confetti({ fire, durationMs = 500 }: { fire: number; durationMs?: number }) {
   const ref = useRef<HTMLCanvasElement>(null)
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
 
   useEffect(() => {
     const canvas = ref.current
@@ -75,6 +77,6 @@ export function Confetti({ fire, durationMs = 500 }: { fire: number; durationMs?
     return () => cancelAnimationFrame(raf)
   }, [fire, durationMs])
 
-  if (typeof document === 'undefined') return null
+  if (!mounted) return null
   return createPortal(<canvas ref={ref} style={{ position: 'fixed', inset: 0, width: '100vw', height: '100vh', pointerEvents: 'none', zIndex: 10000 }} />, document.body)
 }

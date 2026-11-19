@@ -58,12 +58,12 @@ const InstanceRow = memo(function InstanceRow({ i, admin, agents, onQr, onRemove
               flex={1}
               miw={170}
               aria-label="Agente que atende este número"
-              placeholder="Escolha o agente"
+              placeholder="Sem agente (pausado)"
               data={agents}
               value={i.agentId}
               disabled={!admin}
-              allowDeselect={false}
-              onChange={(v) => v && run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agentId: v } }))}
+              clearable
+              onChange={(v) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agentId: v } }))}
             />
             <Switch size="xs" checked={i.agent.enabled} disabled={!admin} onChange={(e) => run(() => api(`/instances/${i.id}`, { method: 'PATCH', body: { agent: { enabled: e.currentTarget.checked } } }))} label="Ligado" />
             <Text size="xs" c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap' }}>

@@ -305,9 +305,8 @@ api.get('/instances', (_req, res) => void res.json(wa.viewAll()))
 api.post('/instances', admin, (req, res) => {
   const label = String(req.body?.label ?? '').trim()
   if (!label) throw bad('Dê um nome para a conexão.')
-  const agentId = String(req.body?.agentId ?? '')
-  if (!agentId) throw bad('Escolha o agente que vai atender este número.')
-  if (!repo.getAgent(agentId)) throw bad('Agente não encontrado.')
+  const agentId = req.body?.agentId ? String(req.body.agentId) : undefined
+  if (agentId && !repo.getAgent(agentId)) throw bad('Agente não encontrado.')
   const inst = repo.createInstance(label.slice(0, 60), agentId)
   void wa.connect(inst.id)
   res.json(wa.view(inst))
@@ -315,7 +314,7 @@ api.post('/instances', admin, (req, res) => {
 
 api.patch('/instances/:id', (req, res) => {
   const id = String(req.params.id)
-  const b = z.object({ label: z.string().min(1).max(60).optional(), enabled: z.boolean().optional(), priority: z.number().int().min(1).max(999).optional(), agent: z.object({ enabled: z.boolean().optional() }).optional(), agentId: z.string().min(1).max(40).optional() }).parse(req.body)
+  const b = z.object({ label: z.string().min(1).max(60).optional(), enabled: z.boolean().optional(), priority: z.number().int().min(1).max(999).optional(), agent: z.object({ enabled: z.boolean().optional() }).optional(), agentId: z.string().min(1).max(40).nullable().optional() }).parse(req.body)
   const needsAdmin = b.label !== undefined || b.enabled !== undefined || b.priority !== undefined || b.agent?.enabled !== undefined || b.agentId !== undefined
   const me = req.me!
   if (needsAdmin && !me.admin) throw new HttpError(403, 'Somente administradores alteram a conexão.')

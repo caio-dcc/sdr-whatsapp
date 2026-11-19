@@ -36,6 +36,12 @@ const L = (label: string, hint: string): ReactNode => (
   </span>
 )
 
+interface BulkStatus {
+  phone: string
+  state: 'waiting' | 'sent' | 'error'
+  error?: string
+}
+
 interface ImportedCard {
   ref: string
   entity: 'deal' | 'lead'
@@ -225,6 +231,46 @@ function LivePanel({ conversationId, tone, started, progress = [] }: { conversat
   )
 }
 
+/** acompanhamento do disparo para vários números: lista simples de status (sem abrir o chat ao vivo de cada um) */
+function BulkPanel({ items }: { items: BulkStatus[] }) {
+  const done = items.filter((i) => i.state !== 'waiting').length
+  return (
+    <Card withBorder padding="md" radius="md" className="flex h-full min-h-0 w-full flex-col">
+      <Group justify="space-between" mb={8} wrap="nowrap">
+        <Text fw={600} size="sm">
+          Disparo para {items.length} números
+        </Text>
+        <Badge size="sm" variant="light" color={done === items.length ? 'teal' : 'gray'}>
+          {done}/{items.length}
+        </Badge>
+      </Group>
+      <ScrollArea.Autosize mah="100%" type="auto" offsetScrollbars className="min-h-0 flex-1">
+        <Stack gap={6}>
+          {items.map((it, i) => (
+            <Group key={i} justify="space-between" wrap="nowrap" className="rounded-md border border-[var(--mantine-color-dark-5)] px-3 py-2">
+              <Text size="sm" truncate>
+                {it.phone}
+              </Text>
+              {it.state === 'waiting' && <Badge size="xs" variant="light" color="gray">enviando…</Badge>}
+              {it.state === 'sent' && <Badge size="xs" variant="light" color="teal">enviado</Badge>}
+              {it.state === 'error' && (
+                <Tooltip label={it.error} multiline w={260}>
+                  <Badge size="xs" variant="light" color="red" style={{ cursor: 'help' }}>
+                    erro
+                  </Badge>
+                </Tooltip>
+              )}
+            </Group>
+          ))}
+        </Stack>
+      </ScrollArea.Autosize>
+      <Text size="xs" c="dimmed" mt={8}>
+        Cada número vira um contato avulso independente. Acompanhe as conversas no Dashboard.
+      </Text>
+    </Card>
+  )
+}
+
 /**
  * formulário + painel ao vivo. O grupo de painéis é sempre o mesmo: sem card o formulário ocupa tudo e fica centralizado;
  * com o card importado (ou prospecção iniciada) o formulário encolhe com transição suave e o painel ao vivo desliza para dentro.
@@ -269,6 +315,13 @@ const maskPhone = (v: string) => {
   return ddi ? `+55 ${body}` : body
 }
 
+/** um ou vários números: aceita quebra de linha, vírgula ou ponto e vírgula como separador */
+const splitPhones = (v: string) =>
+  v
+    .split(/[\n,;]+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+
 /** Prospecção manual: formulário que, ao iniciar, desliza para uma coluna (4/12) e abre o acompanhamento (8/12) */
 export function ProspectView() {
   const { data: me } = useMe()
@@ -276,6 +329,7 @@ export function ProspectView() {
   const { data: instances = [] } = useDashboard((d) => d.instances)
   const select = useUi((s) => s.select)
   const [phone, setPhone] = useState('')
+  const [bulk, setBulk] = useState<BulkStatus[] | null>(null)
   const [name, setName] = useState('')
   const [agentId, setAgentId] = useState<string | null>(null)
   const [company, setCompany] = useState('')
@@ -297,7 +351,8 @@ export function ProspectView() {
   const [cardOpen, setCardOpen] = useState(false)
   const [cardQ, setCardQ] = useState('')
 
-  const live = leadId !== null
+  const phones = splitPhones(phone)
+  const live = leadId !== null || bulk !== null
   const agent = agents.find((a) => a.id === agentId)
   /** números de cada agente: quantos existem e quantos estão conectados agora */
   const agentNumbers = (id: string) => {
@@ -321,7 +376,7 @@ export function ProspectView() {
   const { data: track } = useQuery({
     queryKey: ['prospect-track', leadId, since],
     queryFn: () => api<{ status: string; conversationId: string | null; progress: { ts: number; level: string; text: string }[] }>(`/prospect/${leadId}?since=${since}`),
-    enabled: live,
+    enabled: leadId !== null,
     refetchInterval: (q) => (q.state.data?.conversationId ? false : 600),
   })
   const conversationId = track?.conversationId ?? null
@@ -349,6 +404,7 @@ export function ProspectView() {
 
   const start = async () => {
     if (!agentId) return fail(new Error('Escolha o agente.'))
+    if (phones.length > 1) return startBulk()
     setSending(true)
     try {
       const r = await api<{ leadId: string; startedAt: number }>('/prospect', { body: { phone, name, agentId, company, kind, tone, instruction, opening, vars, confirm: confirmId, ...(card ? { card: card.fields, bitrixRef: card.ref } : {}) } })
@@ -361,8 +417,23 @@ export function ProspectView() {
       setSending(false)
     }
   }
+  // mesmo agente/tom/instrução para todos: dispara um contato avulso por número, um de cada vez (sem nome individual nem card)
+  const startBulk = async () => {
+    setSending(true)
+    setBulk(phones.map((p) => ({ phone: p, state: 'waiting' })))
+    for (let i = 0; i < phones.length; i++) {
+      try {
+        await api('/prospect', { body: { phone: phones[i], agentId, company, kind, tone, instruction, opening, vars, confirm: confirmId } })
+        setBulk((cur) => cur?.map((it, j) => (j === i ? { ...it, state: 'sent' } : it)) ?? cur)
+      } catch (e) {
+        setBulk((cur) => cur?.map((it, j) => (j === i ? { ...it, state: 'error', error: e instanceof Error ? e.message : String(e) } : it)) ?? cur)
+      }
+    }
+    setSending(false)
+  }
   const reset = () => {
     setLeadId(null)
+    setBulk(null)
     select(null)
     setPhone('')
     setName('')
@@ -372,6 +443,7 @@ export function ProspectView() {
   }
 
   const lock = live
+  const multi = phones.length > 1
   // ao importar o card (ou iniciar) o formulário vira coluna e abre o painel ao lado
   const compact = live || card !== null
   const mainLayout = useDefaultLayout({ id: 'prospect-main', storage: panelStorage, panelIds: compact ? ['form', 'live'] : ['form'] })
@@ -379,14 +451,14 @@ export function ProspectView() {
 
   return (
     <div className="flex h-full overflow-hidden p-6">
-      <Wrap compact={compact} layout={mainLayout} live={<LivePanel conversationId={conversationId} tone={tone} started={live} progress={track?.progress} />}>
+      <Wrap compact={compact} layout={mainLayout} live={bulk ? <BulkPanel items={bulk} /> : <LivePanel conversationId={conversationId} tone={tone} started={live} progress={track?.progress} />}>
         <Card data-tour="prospect-form" withBorder padding={compact ? 'md' : 'xl'} radius="md" className={compact ? 'scroll-thin h-full overflow-auto' : ''}>
           <Stack gap="sm">
             <Group justify="space-between" wrap="nowrap">
               <div>
                 <Title order={compact ? 4 : 3}>Prospecção manual</Title>
                 <Text size="xs" c="dimmed">
-                  {live ? 'Contato em andamento. O tom ainda pode ser trocado.' : compact ? 'Card importado. Revise os campos e inicie.' : 'Dispare um contato avulso. Tudo é preenchido a partir do agente e pode ser editado.'}
+                  {bulk ? 'Disparando para vários números.' : live ? 'Contato em andamento. O tom ainda pode ser trocado.' : compact ? 'Card importado. Revise os campos e inicie.' : 'Dispare um contato avulso (ou vários de uma vez). Tudo é preenchido a partir do agente e pode ser editado.'}
                 </Text>
               </div>
               {live && (
@@ -401,18 +473,18 @@ export function ProspectView() {
                 <Group gap={6}>
                   <IconDownload size={15} />
                   <Text size="sm" fw={600} className="inline-flex items-center gap-1">
-                    Importar card do Bitrix <Text span size="xs" c="dimmed" fw={400}>(opcional)</Text> <Hint text="Opcional. Traz do Bitrix o telefone, o nome, a empresa e todas as informações preenchidas de um card (negócio ou lead). A IA as recebe e você pode citá-las na instrução com {{campo}}." />
+                    Importar card do Bitrix <Text span size="xs" c="dimmed" fw={400}>(opcional)</Text> <Hint text="Opcional. Traz do Bitrix o telefone, o nome, a empresa e todas as informações preenchidas de um card (negócio ou lead). A IA as recebe e você pode citá-las na instrução com {{campo}}. Disponível só com um número por vez." />
                   </Text>
                 </Group>
                 <Group gap={6} wrap="nowrap" align="flex-end">
-                  <SegmentedControl size="xs" value={cardEntity} onChange={(v) => setCardEntity(v as 'deal' | 'lead')} data={[{ value: 'deal', label: 'Negócio' }, { value: 'lead', label: 'Lead' }]} disabled={lock} />
+                  <SegmentedControl size="xs" value={cardEntity} onChange={(v) => setCardEntity(v as 'deal' | 'lead')} data={[{ value: 'deal', label: 'Negócio' }, { value: 'lead', label: 'Lead' }]} disabled={lock || multi} />
                   <TextInput flex={1} size="xs" placeholder="Opcional · ID ou link do card (ex.: 1234)" value={cardId} onChange={(e) => {
                       // aceita o link do card colado (…/crm/deal/details/123/) e já escolhe Negócio/Lead
                       const m = /\/crm\/(deal|lead)\/details\/(\d+)/.exec(e.currentTarget.value)
                       if (m) setCardEntity(m[1] as 'deal' | 'lead')
                       setCardId(m ? m[2] : e.currentTarget.value.replace(/\D/g, ''))
-                    }} disabled={lock} aria-label="ID do card" />
-                  <Button size="xs" onClick={importCard} loading={importing} disabled={lock || !cardId}>
+                    }} disabled={lock || multi} aria-label="ID do card" />
+                  <Button size="xs" onClick={importCard} loading={importing} disabled={lock || multi || !cardId}>
                     Importar
                   </Button>
                 </Group>
@@ -434,8 +506,21 @@ export function ProspectView() {
             </Card>
 
             <div className={`grid items-start gap-4 ${cols}`}>
-              <TextInput label={L('Número (WhatsApp)', 'Telefone do cliente com DDD. O contato sai pelo número do agente escolhido.')} placeholder="(41) 99999-0000" value={phone} onChange={(e) => setPhone(maskPhone(e.currentTarget.value))} required disabled={lock} />
-              <TextInput label={L('Nome do cliente', 'Como a IA vai tratar o cliente. Opcional.')} placeholder="Opcional" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={lock || !!card?.name} />
+              <Textarea
+                label={L('Número(s) (WhatsApp)', 'Telefone do cliente com DDD. Para disparar para vários de uma vez, cole um por linha (ou separados por vírgula): mesmo agente, tom e instrução para todos. O contato sai pelo número do agente escolhido.')}
+                placeholder={'(41) 99999-0000\n(41) 98888-0000'}
+                autosize
+                minRows={1}
+                maxRows={6}
+                value={phone}
+                onChange={(e) => {
+                  const v = e.currentTarget.value
+                  setPhone(/[\n,;]/.test(v) ? v : maskPhone(v))
+                }}
+                required
+                disabled={lock}
+              />
+              <TextInput label={L('Nome do cliente', 'Como a IA vai tratar o cliente. Opcional; só vale com um número por vez.')} placeholder={multi ? 'Vários números: sem nome individual' : 'Opcional'} value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={lock || multi || !!card?.name} />
             </div>
             <div className={`grid items-start gap-4 ${cols}`}>
               <OptionPicker forceSelect label={L('Agente', 'Quem conduz a conversa: identidade, documentos de treinamento e número de envio vêm do agente.')} placeholder="Escolha o agente" data={agents.map((a) => { const n = agentNumbers(a.id); return { value: a.id, label: `${a.label} · ${n.total ? `${n.online}/${n.total} conectado${n.total === 1 ? '' : 's'}` : 'sem número'}`, disabled: n.total === 0 } })} value={agentId} onChange={setAgentId} required allowDeselect={false} disabled={lock} error={agentInfo && agentInfo.total > 0 && agentInfo.online === 0 ? 'Nenhum número deste agente está conectado agora: o contato espera na fila até um conectar.' : undefined} nothingFoundMessage="Nenhum agente criado" />
@@ -443,8 +528,8 @@ export function ProspectView() {
             </div>
             {!live && (
               <Group justify="flex-end">
-                <Button leftSection={<IconSend size={16} />} onClick={start} loading={sending} disabled={!phone.trim() || !agentId}>
-                  Iniciar prospecção
+                <Button leftSection={<IconSend size={16} />} onClick={start} loading={sending} disabled={!phones.length || !agentId}>
+                  {multi ? `Iniciar prospecção (${phones.length} números)` : 'Iniciar prospecção'}
                 </Button>
               </Group>
             )}

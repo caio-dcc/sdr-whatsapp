@@ -344,18 +344,14 @@ export function deleteAgent(id: string) {
   run('DELETE FROM agents WHERE id = ?', id)
   emit({ type: 'agent' })
 }
-/** garante a regra "todo número tem agente": números sem agente (ou com agente que sumiu) passam para o primeiro agente */
+/** números com agente_id apontando para um agente que não existe mais ficam sem agente (pausados) até alguém escolher outro */
 export function ensureInstanceAgents() {
-  const orphans = all<{ id: string }>('SELECT id FROM instances WHERE agent_id IS NULL OR agent_id NOT IN (SELECT id FROM agents)')
+  const orphans = all<{ id: string }>('SELECT id FROM instances WHERE agent_id IS NOT NULL AND agent_id NOT IN (SELECT id FROM agents)')
   if (!orphans.length) return 0
-  const agent = ensureDefaultAgent()
-  for (const o of orphans) run('UPDATE instances SET agent_id = ? WHERE id = ?', agent.id, o.id)
-  logEvent('agent', `${orphans.length} número(s) estavam sem agente e passaram para “${agent.label}”.`, { level: 'warn' })
+  for (const o of orphans) run('UPDATE instances SET agent_id = NULL WHERE id = ?', o.id)
+  logEvent('agent', `${orphans.length} número(s) tinham um agente que foi excluído e ficaram sem agente (pausados).`, { level: 'warn' })
   return orphans.length
 }
-/** garante que exista ao menos um agente (instalacoes novas) */
-export const ensureDefaultAgent = () => listAgents()[0] ?? createAgent({ label: 'Agente SDR' })
-
 /* ------------------------------ instancias ------------------------------ */
 
 const toInstance = (r: any): Instance => {
@@ -385,28 +381,30 @@ export const getInstance = (id: string) => {
   const r = get('SELECT * FROM instances WHERE id = ?', id)
   return r ? toInstance(r) : undefined
 }
+/** agentId ausente ou vazio = instância criada sem agente (pausada) até alguém vincular um depois */
 export function createInstance(label: string, agentId?: string | null) {
   const id = uid()
   const prio = (get<{ m: number }>('SELECT MAX(priority) AS m FROM instances')?.m ?? 0) + 1
-  const agent = getAgent(agentId) ?? ensureDefaultAgent()
-  run('INSERT INTO instances (id, label, priority, agent, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, label, prio, JSON.stringify({ enabled: true }), agent.id, now())
+  const agent = getAgent(agentId)
+  run('INSERT INTO instances (id, label, priority, agent, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, label, prio, JSON.stringify({ enabled: true }), agent?.id ?? null, now())
   emit({ type: 'instance', instanceId: id })
   emit({ type: 'agent' })
   return getInstance(id)!
 }
-/** todo número tem um agente: o agente nunca é removido do número, só trocado por outro que exista */
-export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: { enabled?: boolean }; agentId?: string }) {
+/** agentId: string troca o agente; agentId: null desvincula (número fica pausado); agentId ausente mantém o atual */
+export function patchInstance(id: string, p: { label?: string; enabled?: boolean; priority?: number; agent?: { enabled?: boolean }; agentId?: string | null }) {
   const row = get<{ agent: string; agent_id: string | null }>('SELECT agent, agent_id FROM instances WHERE id = ?', id)
   const cur = getInstance(id)
   if (!row || !cur) return undefined
   const own = json<Partial<AgentConfig>>(row.agent, {})
+  const nextAgentId = p.agentId === undefined ? row.agent_id : p.agentId === null ? null : getAgent(p.agentId)?.id ?? row.agent_id
   run(
     'UPDATE instances SET label = ?, enabled = ?, priority = ?, agent = ?, agent_id = ? WHERE id = ?',
     p.label ?? cur.label,
     +(p.enabled ?? cur.enabled),
     p.priority ?? cur.priority,
     JSON.stringify({ enabled: p.agent?.enabled ?? own.enabled ?? true }),
-    (p.agentId && getAgent(p.agentId)?.id) || row.agent_id,
+    nextAgentId,
     id,
   )
   emit({ type: 'instance', instanceId: id })

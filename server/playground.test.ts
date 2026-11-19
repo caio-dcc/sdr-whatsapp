@@ -47,7 +47,8 @@ const { manualOpening } = await import('./flows/converse')
 const { playgroundOpening, playgroundReply, playgroundPrompt, emptyState } = await import('./agent/sandbox')
 const { buildDossier } = await import('./agent/dossier')
 
-const inst = repo.createInstance('Num playground')
+const createdAgent = repo.createAgent({ label: 'Agente de Cobrança' })
+const inst = repo.createInstance('Num playground', createdAgent.id)
 repo.patchAgent(inst.agentId!, { label: 'Agente de Cobrança', name: 'Vladmir', company: 'DAP Advocacia', extra: 'Sempre se apresenta como Vladmir.' })
 const agent = () => repo.getAgent(inst.agentId)!
 const instance = () => repo.getInstance(inst.id)!

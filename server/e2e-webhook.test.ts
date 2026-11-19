@@ -99,7 +99,8 @@ before(async () => {
   repo.setSetting('bitrix', { ...repo.DEFAULT_BITRIX, webhookUrl: 'https://x.bitrix24.com.br/rest/1/abc123/' })
   // o padrão (45–120 s entre leads) é proteção anti-bloqueio; no teste não esperamos
   repo.setSetting('operation', { ...repo.DEFAULT_OPERATION, firstContactGapMin: 0, firstContactGapMax: 0 })
-  const inst = repo.createInstance('Número 1')
+  const agent = repo.createAgent({ label: 'Agente e2e' })
+  const inst = repo.createInstance('Número 1', agent.id)
   repo.setInstanceStatus(inst.id, 'open', { phone: '5531977770001' })
   open.add(inst.id)
   instanceId = inst.id

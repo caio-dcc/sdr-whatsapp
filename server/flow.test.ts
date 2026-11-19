@@ -40,8 +40,9 @@ const waitFor = async (cond: () => boolean, ms = 4000) => {
     await new Promise((r) => setTimeout(r, 25))
   }
 }
+const agent = repo.createAgent({ label: 'Agente do fluxo' })
 const mkInstance = (label: string, isOpen: boolean) => {
-  const i = repo.createInstance(label)
+  const i = repo.createInstance(label, agent.id)
   repo.setInstanceStatus(i.id, isOpen ? 'open' : 'logged_out', { phone: `55119999${Math.floor(Math.random() * 9000 + 1000)}` })
   if (isOpen) open.add(i.id)
   return i

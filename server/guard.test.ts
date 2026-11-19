@@ -74,7 +74,8 @@ describe('fatos sem base: valor, protocolo e processo não podem ser inventados'
 })
 
 describe('prompt da cobrança (o caso do print)', () => {
-  const inst = repo.createInstance('Num guard')
+  const guardAgent = repo.createAgent({ label: 'Agente guard' })
+  const inst = repo.createInstance('Num guard', guardAgent.id)
   repo.patchAgent(inst.agentId!, { name: 'Vladmir', company: 'DAP Advocacia' })
   const card = { Nome: 'LP da Marlene - Caio', Total: '1.00', '[+] INFORMAÇÕES EXTRAS': '• Protocolo do Atendimento: XEHS8QPW', 'Valor da dívida': '250,00' }
   const mk = (kind: string, instruction: string) => repo.createLead({ phone: `55119${Math.floor(Math.random() * 1e8)}`, name: 'Chomps', data: { manual: { kind, tone: 'conversacional', company: 'DAP Advocacia', instruction }, card }, source: 'manual' }).lead
